@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.18 · 2026-12-15 22:37</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.19 · 2026-12-15 23:00</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -1064,7 +1064,7 @@
                 `).join("")}
               </select>
               <div class="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
-                提示：OZON 官方限制任何导入/API 接口均无法跨二级类目修改（跨类目需在卖家后台网页端单卡切换）；但修改<strong>数量变体、型号名称、品牌、简介、图片顺位</strong>将自动走专用直改接口（<code class="font-mono">/v1/product/attributes/update</code> + <code class="font-mono">/v1/product/pictures/import</code>），不走导入模板，不会触发类目导入报错。
+                提示：OZON 官方限制任何导入/API 接口均无法跨二级类目修改（跨类目需在卖家后台网页端单卡切换）；但修改<strong>数量变体、型号名称、品牌、简介、图片顺位</strong>将自动走专用直改接口（<code class="font-mono">/v1/product/attributes/update</code> + <code class="font-mono">/v2/product/pictures/import</code>），不走导入模板，不会触发类目导入报错。
               </div>
               <div class="flex items-center gap-2 pt-1">
                 <button id="btnOpenTreeForCard" type="button" class="px-2.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 text-blue-700 text-[11px] font-semibold hover:bg-blue-100">查看全类目树参考</button>
@@ -1631,16 +1631,34 @@
         attrSuccess += batch.length;
       }
 
-      // 2. Update images via /v1/product/pictures/import when image order changed
-      const imgItems = items.filter(p => p.product_id && Array.isArray(p.images) && p.images.length > 0 && JSON.stringify(p.images) !== JSON.stringify(p.originalSnapshot?.images));
-      for (const p of imgItems) {
-        const urls = p.images.filter(u => String(u).startsWith("http"));
-        if (urls.length > 0) {
-          await ozonApiPost(store, "/v1/product/pictures/import", {
-            product_id: p.product_id,
-            images: urls
+      // 2. Update images via /v2/product/pictures/import when image order changed (with /v1 fallback)
+      const imgItems = items.filter(p => (p.offer_id || p.product_id) && Array.isArray(p.images) && p.images.length > 0 && JSON.stringify(p.images) !== JSON.stringify(p.originalSnapshot?.images));
+      const validImgItems = imgItems.map(p => ({
+        p,
+        urls: p.images.filter(u => String(u).startsWith("http"))
+      })).filter(x => x.urls.length > 0);
+      for (let i = 0; i < validImgItems.length; i += 20) {
+        const batch = validImgItems.slice(i, i + 20);
+        try {
+          await ozonApiPost(store, "/v2/product/pictures/import", {
+            items: batch.map(x => ({
+              offer_id: x.p.offer_id,
+              images: x.urls
+            }))
           });
-          picSuccess++;
+          picSuccess += batch.length;
+        } catch (err) {
+          if (String(err.message || "").includes("HTTP 404")) {
+            for (const x of batch) {
+              await ozonApiPost(store, "/v1/product/pictures/import", {
+                product_id: x.p.product_id,
+                images: x.urls
+              });
+              picSuccess++;
+            }
+          } else {
+            throw err;
+          }
         }
       }
 
