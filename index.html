@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.34 · 2026-12-16 02:38</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.35 · 2026-12-16 02:48</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -1900,7 +1900,7 @@
       });
     }
 
-    async function ensureCategoryAttrsLoaded(store, products) {
+    async function ensureCategoryAttrsLoaded(store, products, onStageProgress) {
       if (!store) return;
       const pairs = new Map();
       for (const p of products) {
@@ -1917,12 +1917,13 @@
               description_category_id: pair.cid,
               type_id: pair.tid,
               language: "ZH_HANS"
-            });
+            }, { retries: 1, timeoutMs: 15000 });
             state.categoryAttrCache[k] = res?.result || [];
           } catch (e) {
             state.categoryAttrCache[k] = [];
           }
         }));
+        if (onStageProgress) onStageProgress(Math.min(i + 10, pairList.length), pairList.length);
       }
       // Enrich p.attributes with real attribute names from schema
       for (const p of products) {
@@ -2037,11 +2038,30 @@
       }
     }
 
+    async function executeResilientBatch(batch, sendFn, getOfferId, failedMap) {
+      if (!batch || batch.length === 0) return 0;
+      try {
+        await sendFn(batch);
+        return batch.length;
+      } catch (err) {
+        if (batch.length === 1) {
+          const oid = getOfferId(batch[0]);
+          failedMap.set(oid, err?.message || "请求失败");
+          return 0;
+        }
+        const mid = Math.ceil(batch.length / 2);
+        const leftOk = await executeResilientBatch(batch.slice(0, mid), sendFn, getOfferId, failedMap);
+        const rightOk = await executeResilientBatch(batch.slice(mid), sendFn, getOfferId, failedMap);
+        return leftOk + rightOk;
+      }
+    }
+
     async function pushDirectCardUpdates(store, items, onProgress) {
       let attrSuccess = 0;
       let picSuccess = 0;
       let priceSuccess = 0;
       let catSuccess = 0;
+      const failedMap = new Map();
 
       const isCatOrTypeChanged = p => {
         const origCat = Number(p.originalSnapshot?.category_id || 0);
@@ -2052,17 +2072,20 @@
       let catItems = items.filter(isCatOrTypeChanged);
       if (catItems.length > 0) {
         if (state.typeToCategoryMap.size < 500) {
+          if (onProgress) onProgress(8, "正在同步最新官方类目树...");
           await fetchLiveCategoryTree(store);
         }
-        // Resolve exact live description_category_id for every target type_id from OZON's live tree
         for (const p of catItems) {
           const exactCat = state.typeToCategoryMap.get(Number(p.type_id));
           if (exactCat) p.category_id = exactCat;
         }
-        // Re-evaluate after resolving exact live category_id (avoid false cross-category push if unchanged)
         catItems = items.filter(isCatOrTypeChanged);
         if (catItems.length > 0) {
-          await ensureCategoryAttrsLoaded(store, catItems);
+          await ensureCategoryAttrsLoaded(store, catItems, (done, total) => {
+            if (onProgress && total > 0) {
+              onProgress(Math.min(20, 8 + Math.round((done / total) * 12)), `预加载目标类目属性 (${done}/${total})...`);
+            }
+          });
         }
       }
       const catSet = new Set(catItems);
@@ -2079,137 +2102,147 @@
       let doneOps = 0;
       const tick = n => {
         doneOps += n;
-        if (onProgress) onProgress(Math.min(100, Math.round((doneOps / totalOps) * 100)));
+        const pct = Math.min(98, 20 + Math.round((doneOps / totalOps) * 78));
+        if (onProgress) onProgress(pct, `极速回传中 ${pct}% (${doneOps}/${totalOps})`);
       };
 
-      // Run Cross-Category (/v3/product/import with new_description_category_id + attr:8229) + Direct 3-channel concurrently
       await Promise.all([
-        runConcurrentBatches(catItems, 50, 4, async batch => {
-          const importRes = await ozonApiPost(store, "/v3/product/import", {
-            items: batch.map(p => {
-              const oldCatId = Number(p.originalSnapshot?.category_id || p.category_id);
-              const newCatId = Number(p.category_id);
-              const targetSchema = state.categoryAttrCache[`${newCatId}_${p.type_id}`] || [];
-              const allowedIds = new Set(targetSchema.map(a => Number(a.id)));
-              // Keep universal attributes or attributes valid in target schema, and force attr:8229 to new type_id
-              const universalIds = new Set([85, 9048, 4191, 4180]);
-              const cleanedAttrs = (p.attributes || [])
-                .filter(a => Number(a.id) !== 8229 && (allowedIds.size === 0 || allowedIds.has(Number(a.id)) || universalIds.has(Number(a.id))))
-                .map(a => ({ id: a.id, complex_id: a.complex_id || 0, values: a.values || [] }));
-              cleanedAttrs.push({
-                id: 8229,
-                complex_id: 0,
-                values: [{ dictionary_value_id: Number(p.type_id) }]
-              });
-              // Auto-fill missing required attributes for the target category so cross-category import succeeds
-              const presentIds = new Set(cleanedAttrs.map(a => Number(a.id)));
-              for (const reqAttr of targetSchema.filter(a => a.is_required)) {
-                const rid = Number(reqAttr.id);
-                if (presentIds.has(rid)) continue;
-                if (rid === 85) {
-                  cleanedAttrs.push({ id: 85, complex_id: 0, values: [{ value: "Нет бренда" }] });
-                } else if (rid === 9048) {
-                  cleanedAttrs.push({ id: 9048, complex_id: 0, values: [{ value: String(p.offer_id || "").split("@")[0] }] });
-                } else if (rid === 4191 && p.description) {
-                  cleanedAttrs.push({ id: 4191, complex_id: 0, values: [{ value: p.description }] });
+        runConcurrentBatches(catItems, 25, 3, async batch => {
+          const okCount = await executeResilientBatch(batch, async sub => {
+            const importRes = await ozonApiPost(store, "/v3/product/import", {
+              items: sub.map(p => {
+                const oldCatId = Number(p.originalSnapshot?.category_id || p.category_id);
+                const newCatId = Number(p.category_id);
+                const targetSchema = state.categoryAttrCache[`${newCatId}_${p.type_id}`] || [];
+                const allowedIds = new Set(targetSchema.map(a => Number(a.id)));
+                const universalIds = new Set([85, 9048, 4191, 4180]);
+                const cleanedAttrs = (p.attributes || [])
+                  .filter(a => Number(a.id) !== 8229 && (allowedIds.size === 0 || allowedIds.has(Number(a.id)) || universalIds.has(Number(a.id))))
+                  .map(a => ({ id: a.id, complex_id: a.complex_id || 0, values: a.values || [] }));
+                cleanedAttrs.push({
+                  id: 8229,
+                  complex_id: 0,
+                  values: [{ dictionary_value_id: Number(p.type_id) }]
+                });
+                const presentIds = new Set(cleanedAttrs.map(a => Number(a.id)));
+                for (const reqAttr of targetSchema.filter(a => a.is_required)) {
+                  const rid = Number(reqAttr.id);
+                  if (presentIds.has(rid)) continue;
+                  if (rid === 85) {
+                    cleanedAttrs.push({ id: 85, complex_id: 0, values: [{ value: "Нет бренда" }] });
+                  } else if (rid === 9048) {
+                    cleanedAttrs.push({ id: 9048, complex_id: 0, values: [{ value: String(p.offer_id || "").split("@")[0] }] });
+                  } else if (rid === 4191 && p.description) {
+                    cleanedAttrs.push({ id: 4191, complex_id: 0, values: [{ value: p.description }] });
+                  }
                 }
-              }
 
-              const itemPayload = {
-                offer_id: p.offer_id,
-                name: p.name,
-                description_category_id: oldCatId,
-                type_id: Number(p.type_id),
-                price: String(Number(p.price) > 0 ? p.price : (Number(p.old_price) > 0 ? p.old_price : "100")),
-                currency_code: p.currency_code || "RUB",
-                vat: p.vat || "0",
-                images: (p.images || []).filter(u => String(u).startsWith("http")),
-                attributes: cleanedAttrs,
-                depth: p.dimensions.length_mm,
-                width: p.dimensions.width_mm,
-                height: p.dimensions.height_mm,
-                weight: p.dimensions.weight_g,
-                dimension_unit: p.dimension_unit || "mm",
-                weight_unit: p.weight_unit || "g"
+                const itemPayload = {
+                  offer_id: p.offer_id,
+                  name: p.name,
+                  description_category_id: oldCatId,
+                  type_id: Number(p.type_id),
+                  price: String(Number(p.price) > 0 ? p.price : (Number(p.old_price) > 0 ? p.old_price : "100")),
+                  currency_code: p.currency_code || "RUB",
+                  vat: p.vat || "0",
+                  images: (p.images || []).filter(u => String(u).startsWith("http")),
+                  attributes: cleanedAttrs,
+                  depth: p.dimensions.length_mm,
+                  width: p.dimensions.width_mm,
+                  height: p.dimensions.height_mm,
+                  weight: p.dimensions.weight_g,
+                  dimension_unit: p.dimension_unit || "mm",
+                  weight_unit: p.weight_unit || "g"
+                };
+                if (newCatId && newCatId !== oldCatId) {
+                  itemPayload.new_description_category_id = newCatId;
+                }
+                if (Number(p.old_price) > 0) itemPayload.old_price = String(p.old_price);
+                if (p.barcodes && p.barcodes.length > 0) itemPayload.barcode = String(p.barcodes[0]);
+                return itemPayload;
+              })
+            });
+            const taskId = importRes?.result?.task_id || null;
+            const nowStr = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+            sub.forEach(p => {
+              p.catChangeResult = {
+                status: "PENDING",
+                taskId,
+                targetCatId: Number(p.category_id),
+                targetTypeId: Number(p.type_id),
+                message: `已提交至 /v3/product/import（任务 ${taskId || "-"}），目标类目 ${p.category_id} / 类型 ${p.type_id}，等待 OZON 校验...`,
+                checkedAt: nowStr
               };
-              if (newCatId && newCatId !== oldCatId) {
-                itemPayload.new_description_category_id = newCatId;
-              }
-              if (Number(p.old_price) > 0) itemPayload.old_price = String(p.old_price);
-              if (p.barcodes && p.barcodes.length > 0) itemPayload.barcode = String(p.barcodes[0]);
-              return itemPayload;
-            })
-          });
-          const taskId = importRes?.result?.task_id || null;
-          const nowStr = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-          batch.forEach(p => {
-            p.catChangeResult = {
-              status: "PENDING",
-              taskId,
-              targetCatId: Number(p.category_id),
-              targetTypeId: Number(p.type_id),
-              message: `已提交至 /v3/product/import（任务 ${taskId || "-"}），目标类目 ${p.category_id} / 类型 ${p.type_id}，等待 OZON 校验...`,
-              checkedAt: nowStr
-            };
-          });
-          catSuccess += batch.length;
+            });
+          }, p => p.offer_id, failedMap);
+          catSuccess += okCount;
           tick(batch.length);
         }),
-        runConcurrentBatches(attrItems, 50, 4, async batch => {
-          await ozonApiPost(store, "/v1/product/attributes/update", {
-            items: batch.map(p => ({
-              offer_id: p.offer_id,
-              attributes: p.attributes.map(a => ({
-                id: a.id,
-                complex_id: a.complex_id || 0,
-                values: a.values || []
-              }))
-            }))
-          });
-          attrSuccess += batch.length;
-          tick(batch.length);
-        }),
-        runConcurrentBatches(validImgItems, 50, 4, async batch => {
-          try {
-            await ozonApiPost(store, "/v2/product/pictures/import", {
-              items: batch.map(x => ({
-                offer_id: x.p.offer_id,
-                images: x.urls
+        runConcurrentBatches(attrItems, 40, 3, async batch => {
+          const okCount = await executeResilientBatch(batch, async sub => {
+            await ozonApiPost(store, "/v1/product/attributes/update", {
+              items: sub.map(p => ({
+                offer_id: p.offer_id,
+                attributes: p.attributes.map(a => ({
+                  id: a.id,
+                  complex_id: a.complex_id || 0,
+                  values: a.values || []
+                }))
               }))
             });
-            picSuccess += batch.length;
-          } catch (err) {
-            if (String(err.message || "").includes("HTTP 404")) {
-              await Promise.all(batch.map(x =>
-                ozonApiPost(store, "/v1/product/pictures/import", {
-                  product_id: x.p.product_id,
-                  images: x.urls
-                }).then(() => { picSuccess++; })
-              ));
-            } else {
-              throw err;
-            }
-          }
+          }, p => p.offer_id, failedMap);
+          attrSuccess += okCount;
           tick(batch.length);
         }),
-        runConcurrentBatches(priceItems, 200, 4, async batch => {
-          await ozonApiPost(store, "/v1/product/import/prices", {
-            prices: batch.map(p => ({
-              offer_id: p.offer_id,
-              price: String(p.price),
-              old_price: Number(p.old_price) > 0 ? String(p.old_price) : "0",
-              currency_code: p.currency_code || "RUB"
-            }))
-          });
-          priceSuccess += batch.length;
+        runConcurrentBatches(validImgItems, 40, 3, async batch => {
+          const okCount = await executeResilientBatch(batch, async sub => {
+            try {
+              await ozonApiPost(store, "/v2/product/pictures/import", {
+                items: sub.map(x => ({
+                  offer_id: x.p.offer_id,
+                  images: x.urls
+                }))
+              });
+            } catch (err) {
+              if (String(err.message || "").includes("HTTP 404")) {
+                await Promise.all(sub.map(x =>
+                  ozonApiPost(store, "/v1/product/pictures/import", {
+                    product_id: x.p.product_id,
+                    images: x.urls
+                  })
+                ));
+              } else {
+                throw err;
+              }
+            }
+          }, x => x.p.offer_id, failedMap);
+          picSuccess += okCount;
+          tick(batch.length);
+        }),
+        runConcurrentBatches(priceItems, 100, 3, async batch => {
+          const okCount = await executeResilientBatch(batch, async sub => {
+            await ozonApiPost(store, "/v1/product/import/prices", {
+              prices: sub.map(p => ({
+                offer_id: p.offer_id,
+                price: String(p.price),
+                old_price: Number(p.old_price) > 0 ? String(p.old_price) : "0",
+                currency_code: p.currency_code || "RUB"
+              }))
+            });
+          }, p => p.offer_id, failedMap);
+          priceSuccess += okCount;
           tick(batch.length);
         })
       ]);
 
       if (catItems.length > 0) {
-        await verifyCategoryChanges(store, catItems);
+        const succeededCats = catItems.filter(p => !failedMap.has(p.offer_id));
+        if (succeededCats.length > 0) {
+          if (onProgress) onProgress(99, `校验 ${succeededCats.length} 条跨类目修改结果...`);
+          await verifyCategoryChanges(store, succeededCats);
+        }
       }
-      return { attrSuccess, picSuccess, priceSuccess, catSuccess };
+      return { attrSuccess, picSuccess, priceSuccess, catSuccess, failedMap };
     }
 
     async function verifyCategoryChanges(store, items) {
@@ -2297,26 +2330,51 @@
       }
     }
 
-    async function ozonApiPost(store, endpoint, payload) {
+    async function ozonApiPost(store, endpoint, payload, opts = {}) {
       const gw = (store.gateway || "http://127.0.0.1:18080").replace(/\/$/, "");
-      const resp = await fetch(`${gw}${endpoint}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Client-Id": store.clientId,
-          "Api-Key": store.apiKey
-        },
-        body: JSON.stringify(payload)
-      });
-      const rawText = await resp.text();
-      let data = {};
-      try {
-        data = rawText ? JSON.parse(rawText) : {};
-      } catch (e) {
-        throw new Error(`${endpoint} 返回非JSON (HTTP ${resp.status}): ${rawText.slice(0, 80)}`);
+      const maxRetries = opts.retries ?? 2;
+      const timeoutMs = opts.timeoutMs ?? 25000;
+      let lastErr = null;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const resp = await fetch(`${gw}${endpoint}`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Client-Id": store.clientId,
+              "Api-Key": store.apiKey
+            },
+            body: JSON.stringify(payload),
+            signal: ctrl.signal
+          });
+          clearTimeout(timer);
+          const rawText = await resp.text();
+          let data = {};
+          try {
+            data = rawText ? JSON.parse(rawText) : {};
+          } catch (e) {
+            throw new Error(`${endpoint} 返回非JSON (HTTP ${resp.status}): ${rawText.slice(0, 80)}`);
+          }
+          if ((resp.status === 429 || resp.status >= 500) && attempt < maxRetries) {
+            await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+            continue;
+          }
+          if (!resp.ok) throw new Error(`${endpoint} (HTTP ${resp.status}): ${data.message || rawText.slice(0, 80)}`);
+          return data;
+        } catch (err) {
+          clearTimeout(timer);
+          lastErr = err?.name === "AbortError" ? new Error(`${endpoint} 请求超时 (${Math.round(timeoutMs/1000)}s)`) : err;
+          const isRetryable = err?.name === "AbortError" || /Failed to fetch|NetworkError|timeout|HTTP (429|5\d\d)/i.test(lastErr?.message || "");
+          if (isRetryable && attempt < maxRetries) {
+            await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+            continue;
+          }
+          throw lastErr;
+        }
       }
-      if (!resp.ok) throw new Error(`${endpoint} (HTTP ${resp.status}): ${data.message || rawText.slice(0, 80)}`);
-      return data;
+      throw lastErr || new Error(`${endpoint} 请求失败`);
     }
 
     // =========================================================================
@@ -2681,63 +2739,67 @@
             for (let i = 0; i < missingOfferIds.length; i += 100) {
               chunks.push(missingOfferIds.slice(i, i + 100));
             }
-            for (let cIdx = 0; cIdx < chunks.length; cIdx += 5) {
-              const group = chunks.slice(cIdx, cIdx + 5);
-              const groupResults = await Promise.all(group.map(async chunkOffers => {
-                return await Promise.all([
-                  ozonApiPost(store, "/v3/product/info/list", { offer_id: chunkOffers }).catch(() => ({ items: [] })),
-                  ozonApiPost(store, "/v4/product/info/attributes", { filter: { offer_id: chunkOffers }, limit: 100 }).catch(() => ({ result: [] })),
-                  ozonApiPost(store, "/v4/product/info/stocks", { filter: { offer_id: chunkOffers }, limit: 100 }).catch(() => ({ items: [] }))
-                ]);
-              }));
-              for (const [infoRes, attrRes, stockRes] of groupResults) {
-                const infoItems = infoRes?.items || infoRes?.result?.items || [];
-                const attrMap = new Map((attrRes?.result || []).map(a => [a.id, a]));
-                const stockMap = new Map();
-                for (const sItem of (stockRes?.items || stockRes?.result?.items || [])) {
-                  const total = (sItem.stocks || []).reduce((sum, st) => sum + Math.max(0, (st.present || 0) - (st.reserved || 0)), 0);
-                  stockMap.set(sItem.product_id, total);
-                }
-                for (const it of infoItems) {
-                  const cardAttr = attrMap.get(it.id) || {};
-                  const stockQty = stockMap.has(it.id) ? stockMap.get(it.id) : (it.stocks?.has_stock ? 1 : 0);
-                  const imgs = (it.images && it.images.length) ? it.images : (it.primary_image ? [it.primary_image] : []);
-                  const descAttr = (cardAttr.attributes || []).find(a => a.id === 4191);
-                  const descText = descAttr?.values?.[0]?.value || it.description || "";
-                  const entry = skuErrMap.get(it.offer_id);
-                  const tableErrs = entry ? Array.from(entry.messages).map(m => ({ code: "official_table_error", message: m })) : [];
-                  const combinedErrs = [...(it.errors || []), ...tableErrs];
-                  fetchedProducts.push({
-                    offer_id: it.offer_id,
-                    product_id: it.id,
-                    stock: stockQty,
-                    price: it.price || "0",
-                    old_price: it.old_price || "0",
-                    min_price: it.min_price || "",
-                    currency_code: it.currency_code || "RUB",
-                    vat: it.vat || "0",
-                    barcodes: it.barcodes || (it.barcode ? [it.barcode] : []),
-                    dimension_unit: cardAttr.dimension_unit || "mm",
-                    weight_unit: cardAttr.weight_unit || "g",
-                    name: it.name || entry?.name || it.offer_id,
-                    description: descText,
-                    errors: combinedErrs.length > 0 ? combinedErrs : [{ code: "official_table_error", message: "官方报错表待修正" }],
-                    category_id: cardAttr.description_category_id || it.description_category_id || 0,
-                    type_id: cardAttr.type_id || it.type_id || 0,
-                    type_name: `type_id:${cardAttr.type_id || it.type_id || "-"}`,
-                    images: imgs,
-                    attributes: cardAttr.attributes || [],
-                    dimensions: {
-                      length_mm: cardAttr.depth || 200,
-                      width_mm: cardAttr.width || 150,
-                      height_mm: cardAttr.height || 50,
-                      weight_g: cardAttr.weight || 500
-                    },
-                    fromOfficialTable: true
-                  });
-                }
+            let doneTbl = 0;
+            state.progress.syncPct = 5;
+            state.progress.syncLabel = `补拉报错表详情 0 / ${missingOfferIds.length}`;
+            renderProgress();
+
+            await runConcurrentPool(chunks, 6, async chunkOffers => {
+              const [infoRes, attrRes, stockRes] = await Promise.all([
+                ozonApiPost(store, "/v3/product/info/list", { offer_id: chunkOffers }, { timeoutMs: 20000 }).catch(() => ({ items: [] })),
+                ozonApiPost(store, "/v4/product/info/attributes", { filter: { offer_id: chunkOffers }, limit: 100 }, { timeoutMs: 20000 }).catch(() => ({ result: [] })),
+                ozonApiPost(store, "/v4/product/info/stocks", { filter: { offer_id: chunkOffers }, limit: 100 }, { timeoutMs: 20000 }).catch(() => ({ items: [] }))
+              ]);
+              const infoItems = infoRes?.items || infoRes?.result?.items || [];
+              const attrMap = new Map((attrRes?.result || []).map(a => [a.id, a]));
+              const stockMap = new Map();
+              for (const sItem of (stockRes?.items || stockRes?.result?.items || [])) {
+                const total = (sItem.stocks || []).reduce((sum, st) => sum + Math.max(0, (st.present || 0) - (st.reserved || 0)), 0);
+                stockMap.set(sItem.product_id, total);
               }
-            }
+              for (const it of infoItems) {
+                const cardAttr = attrMap.get(it.id) || {};
+                const stockQty = stockMap.has(it.id) ? stockMap.get(it.id) : (it.stocks?.has_stock ? 1 : 0);
+                const imgs = (it.images && it.images.length) ? it.images : (it.primary_image ? [it.primary_image] : []);
+                const descAttr = (cardAttr.attributes || []).find(a => a.id === 4191);
+                const descText = descAttr?.values?.[0]?.value || it.description || "";
+                const entry = skuErrMap.get(it.offer_id);
+                const tableErrs = entry ? Array.from(entry.messages).map(m => ({ code: "official_table_error", message: m })) : [];
+                const combinedErrs = [...(it.errors || []), ...tableErrs];
+                fetchedProducts.push({
+                  offer_id: it.offer_id,
+                  product_id: it.id,
+                  stock: stockQty,
+                  price: it.price || "0",
+                  old_price: it.old_price || "0",
+                  min_price: it.min_price || "",
+                  currency_code: it.currency_code || "RUB",
+                  vat: it.vat || "0",
+                  barcodes: it.barcodes || (it.barcode ? [it.barcode] : []),
+                  dimension_unit: cardAttr.dimension_unit || "mm",
+                  weight_unit: cardAttr.weight_unit || "g",
+                  name: it.name || entry?.name || it.offer_id,
+                  description: descText,
+                  errors: combinedErrs.length > 0 ? combinedErrs : [{ code: "official_table_error", message: "官方报错表待修正" }],
+                  category_id: cardAttr.description_category_id || it.description_category_id || 0,
+                  type_id: cardAttr.type_id || it.type_id || 0,
+                  type_name: `type_id:${cardAttr.type_id || it.type_id || "-"}`,
+                  images: imgs,
+                  attributes: cardAttr.attributes || [],
+                  dimensions: {
+                    length_mm: cardAttr.depth || 200,
+                    width_mm: cardAttr.width || 150,
+                    height_mm: cardAttr.height || 50,
+                    weight_g: cardAttr.weight || 500
+                  },
+                  fromOfficialTable: true
+                });
+              }
+              doneTbl += chunkOffers.length;
+              state.progress.syncPct = Math.min(98, Math.round((doneTbl / missingOfferIds.length) * 100));
+              state.progress.syncLabel = `补拉报错表详情 ${Math.min(doneTbl, missingOfferIds.length)} / ${missingOfferIds.length}`;
+              renderProgress();
+            });
             await treePromise;
           }
 
@@ -3203,7 +3265,12 @@
       });
 
       // Step 3: Push Confirmed Items to OZON API
+      let isPushingOzon = false;
       document.getElementById("btnPushOzon").addEventListener("click", async () => {
+        if (isPushingOzon) {
+          showToast("正在回传中，请等待当前批次完成", "info");
+          return;
+        }
         const store = state.stores.find(s => s.id === state.activeStoreId);
         const confirmed = state.products.filter(p => p.status === "CONFIRMED");
         if (!store) {
@@ -3214,27 +3281,54 @@
           showToast("请先手动确认至少 1 条商品修改方案", "error");
           return;
         }
+        isPushingOzon = true;
         try {
           state.progress.pushPct = 5;
-          state.progress.pushLabel = `极速并发回传 ${confirmed.length} 条...`;
+          state.progress.pushLabel = `准备回传 ${confirmed.length} 条...`;
           renderProgress();
 
-          const stats = await pushDirectCardUpdates(store, confirmed, pct => {
+          const stats = await pushDirectCardUpdates(store, confirmed, (pct, msg) => {
             state.progress.pushPct = pct;
-            state.progress.pushLabel = `极速回传中 ${pct}% (${confirmed.length} 条)`;
+            state.progress.pushLabel = msg || `极速回传中 ${pct}% (${confirmed.length} 条)`;
             renderProgress();
           });
 
+          const failedMap = stats.failedMap || new Map();
+          let okCount = 0;
           confirmed.forEach(p => {
-            p.status = "PUSHED";
-            addAuditLog(p.offer_id, "直改接口回传", "/v1/product/attributes/update", "CONFIRMED", "PUSHED", `属性/图片/价格直改成功（不走导入模板）至 ${store.storeName}`);
+            if (failedMap.has(p.offer_id)) {
+              const reason = failedMap.get(p.offer_id);
+              p.catChangeResult = {
+                status: "FAIL",
+                targetCatId: Number(p.category_id),
+                targetTypeId: Number(p.type_id),
+                message: `回传失败（已隔离，未影响其他商品）：${reason}`,
+                checkedAt: new Date().toLocaleTimeString("zh-CN", { hour12: false })
+              };
+              addAuditLog(p.offer_id, "回传失败(已隔离)", "/v3/product/import", "CONFIRMED", "CONFIRMED", reason);
+            } else {
+              p.status = "PUSHED";
+              okCount++;
+              addAuditLog(p.offer_id, "直改接口回传", "/v1/product/attributes/update", "CONFIRMED", "PUSHED", `属性/图片/价格直改成功至 ${store.storeName}`);
+            }
           });
           state.progress.pushPct = 100;
-          state.progress.pushLabel = `已回传 ${confirmed.length} / ${confirmed.length}`;
+          state.progress.pushLabel = failedMap.size > 0
+            ? `已回传 ${okCount}/${confirmed.length}（失败隔离 ${failedMap.size} 条）`
+            : `已回传 ${okCount} / ${confirmed.length}`;
           renderAll();
-          showToast(`极速回传完成：共 ${confirmed.length} 条（直改属性:${stats.attrSuccess} 图片:${stats.picSuccess} 价格:${stats.priceSuccess} 跨类目:${stats.catSuccess}）`, "success");
+          if (failedMap.size > 0) {
+            showToast(`回传完成：成功 ${okCount} 条，失败隔离 ${failedMap.size} 条（已保留待改状态，可点开卡片查看具体报错）`, "warning");
+          } else {
+            showToast(`极速回传完成：共 ${okCount} 条（直改属性:${stats.attrSuccess} 图片:${stats.picSuccess} 价格:${stats.priceSuccess} 跨类目:${stats.catSuccess}）`, "success");
+          }
         } catch (err) {
+          state.progress.pushPct = 0;
+          state.progress.pushLabel = `回传中断：${err.message}`;
+          renderProgress();
           showToast(`回传失败：${err.message}`, "error");
+        } finally {
+          isPushingOzon = false;
         }
       });
 
