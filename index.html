@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.16 · 2026-12-15 22:22</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.17 · 2026-12-15 22:30</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -1063,9 +1063,12 @@
                   </option>
                 `).join("")}
               </select>
+              <div class="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                提示：OZON 官方限制任何导入/API 接口均无法跨二级类目修改（跨类目需在卖家后台网页端单卡切换）；但修改<strong>数量变体、型号名称、品牌、简介、图片顺位</strong>将自动走专用直改接口（<code class="font-mono">/v1/product/attributes/update</code> + <code class="font-mono">/v1/product/pictures/import</code>），不走导入模板，不会触发类目导入报错。
+              </div>
               <div class="flex items-center gap-2 pt-1">
-                <button id="btnOpenTreeForCard" type="button" class="px-2.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 text-blue-700 text-[11px] font-semibold hover:bg-blue-100">从全类目树跨二级类目选择...</button>
-                <button id="btnPushSingleCard" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">单卡直接提交审核</button>
+                <button id="btnOpenTreeForCard" type="button" class="px-2.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 text-blue-700 text-[11px] font-semibold hover:bg-blue-100">查看全类目树参考</button>
+                <button id="btnPushSingleCard" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">直改此卡片属性/图片 (不走导入模板)</button>
               </div>
               ${schemaAttrs.length > 0 ? `
                 <div class="text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg">
@@ -1606,6 +1609,58 @@
       }
     }
 
+    async function pushDirectCardUpdates(store, items) {
+      let attrSuccess = 0;
+      let picSuccess = 0;
+      let priceSuccess = 0;
+
+      // 1. Update attributes via /v1/product/attributes/update (does NOT touch category or trigger import errors!)
+      const attrItems = items.filter(p => Array.isArray(p.attributes) && p.attributes.length > 0);
+      for (let i = 0; i < attrItems.length; i += 50) {
+        const batch = attrItems.slice(i, i + 50);
+        await ozonApiPost(store, "/v1/product/attributes/update", {
+          items: batch.map(p => ({
+            offer_id: p.offer_id,
+            attributes: p.attributes.map(a => ({
+              id: a.id,
+              complex_id: a.complex_id || 0,
+              values: a.values || []
+            }))
+          }))
+        });
+        attrSuccess += batch.length;
+      }
+
+      // 2. Update images via /v1/product/pictures/import when image order changed
+      const imgItems = items.filter(p => p.product_id && Array.isArray(p.images) && p.images.length > 0 && JSON.stringify(p.images) !== JSON.stringify(p.originalSnapshot?.images));
+      for (const p of imgItems) {
+        const urls = p.images.filter(u => String(u).startsWith("http"));
+        if (urls.length > 0) {
+          await ozonApiPost(store, "/v1/product/pictures/import", {
+            product_id: p.product_id,
+            images: urls
+          });
+          picSuccess++;
+        }
+      }
+
+      // 3. Update prices via /v1/product/import/prices when price changed
+      const priceItems = items.filter(p => p.price !== p.originalSnapshot?.price && Number(p.price) > 0);
+      if (priceItems.length > 0) {
+        await ozonApiPost(store, "/v1/product/import/prices", {
+          prices: priceItems.map(p => ({
+            offer_id: p.offer_id,
+            price: String(p.price),
+            old_price: Number(p.old_price) > 0 ? String(p.old_price) : "0",
+            currency_code: p.currency_code || "RUB"
+          }))
+        });
+        priceSuccess += priceItems.length;
+      }
+
+      return { attrSuccess, picSuccess, priceSuccess };
+    }
+
     async function ozonApiPost(store, endpoint, payload) {
       const gw = (store.gateway || "http://127.0.0.1:18080").replace(/\/$/, "");
       const resp = await fetch(`${gw}${endpoint}`, {
@@ -2139,35 +2194,11 @@
             state.progress.pushLabel = `回传中 ${i + batch.length} / ${confirmed.length}`;
             renderProgress();
 
-            const res = await ozonApiPost(store, "/v3/product/import", {
-              items: batch.map(p => {
-                const payloadItem = {
-                  offer_id: p.offer_id,
-                  name: p.name,
-                  description_category_id: p.category_id,
-                  type_id: p.type_id,
-                  price: String(Number(p.price) > 0 ? p.price : (Number(p.old_price) > 0 ? p.old_price : "100")),
-                  currency_code: p.currency_code || "RUB",
-                  vat: p.vat || "0",
-                  images: p.images,
-                  attributes: p.attributes,
-                  depth: p.dimensions.length_mm,
-                  width: p.dimensions.width_mm,
-                  height: p.dimensions.height_mm,
-                  weight: p.dimensions.weight_g,
-                  dimension_unit: p.dimension_unit || "mm",
-                  weight_unit: p.weight_unit || "g"
-                };
-                if (Number(p.old_price) > 0) payloadItem.old_price = String(p.old_price);
-                if (p.barcodes && p.barcodes.length > 0) payloadItem.barcode = String(p.barcodes[0]);
-                return payloadItem;
-              })
-            });
-            const taskId = res?.result?.task_id || "OK";
+            const stats = await pushDirectCardUpdates(store, batch);
             batch.forEach(p => {
               p.status = "PUSHED";
               pushedTotal++;
-              addAuditLog(p.offer_id, "API 回传(保留原卡片)", "POST /v3/product/import", "CONFIRMED", `PUSHED (${taskId})`, `保留原价格/条码/未改属性并推送至 ${store.storeName}`);
+              addAuditLog(p.offer_id, "直改接口回传", "/v1/product/attributes/update", "CONFIRMED", "PUSHED", `属性/图片/价格直改成功（不走导入模板）至 ${store.storeName}`);
             });
           }
           renderAll();
@@ -2298,12 +2329,11 @@
             };
             if (Number(p.old_price) > 0) payloadItem.old_price = String(p.old_price);
             if (p.barcodes && p.barcodes.length > 0) payloadItem.barcode = String(p.barcodes[0]);
-            const res = await ozonApiPost(store, "/v3/product/import", { items: [payloadItem] });
-            const taskId = res?.result?.task_id || "OK";
+            const stats = await pushDirectCardUpdates(store, [p]);
             p.status = "PUSHED";
-            addAuditLog(p.offer_id, "单卡提交审核", "POST /v3/product/import", "单卡修改", `PUSHED (${taskId})`, `单卡提交至 ${store.storeName} (cat:${p.category_id}/type:${p.type_id})`);
+            addAuditLog(p.offer_id, "单卡直改回传", "/v1/product/attributes/update", "单卡修改", "PUSHED", `直改属性/图片/价格至 ${store.storeName}（不走导入模板）`);
             renderAll();
-            showToast(`已将 ${p.offer_id} 单卡提交审核（task_id: ${taskId}）`, "success");
+            showToast(`已直改 ${p.offer_id}（属性:${stats.attrSuccess} 图片:${stats.picSuccess} 价格:${stats.priceSuccess}）`, "success");
           } catch (err) {
             showToast(`单卡提交失败：${err.message}`, "error");
           }
