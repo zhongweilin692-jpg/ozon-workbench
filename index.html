@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.22 · 2026-12-15 23:35</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.23 · 2026-12-16 00:25</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -1171,11 +1171,11 @@
                 `).join("")}
               </select>
               <div class="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
-                提示：OZON 官方限制任何导入/API 接口均无法跨二级类目修改（跨类目需在卖家后台网页端单卡切换）；但修改<strong>数量变体、型号名称、品牌、简介、图片顺位</strong>将自动走专用直改接口（<code class="font-mono">/v1/product/attributes/update</code> + <code class="font-mono">/v2/product/pictures/import</code>），不走导入模板，不会触发类目导入报错。
+                已支持 OZON 官方 API 跨类目修改（<code class="font-mono">new_description_category_id</code> + <code class="font-mono">attr:8229</code>）：未改类目时走直改接口（不走导入）；修改了类目/类型时自动通过 <code class="font-mono">/v3/product/import</code> 传新旧类目与类型字典值，并自动过滤匹配目标类目属性。
               </div>
               <div class="flex items-center gap-2 pt-1">
                 <button id="btnOpenTreeForCard" type="button" class="px-2.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 text-blue-700 text-[11px] font-semibold hover:bg-blue-100">查看全类目树参考</button>
-                <button id="btnPushSingleCard" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">直改此卡片属性/图片 (不走导入模板)</button>
+                <button id="btnPushSingleCard" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">提交此卡片修改 (自动匹配直改/跨类目API)</button>
               </div>
               ${schemaAttrs.length > 0 ? `
                 <div class="text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg">
@@ -1730,23 +1730,84 @@
       let attrSuccess = 0;
       let picSuccess = 0;
       let priceSuccess = 0;
+      let catSuccess = 0;
 
-      const attrItems = items.filter(p => Array.isArray(p.attributes) && p.attributes.length > 0);
-      const validImgItems = items
+      const isCatOrTypeChanged = p => {
+        const origCat = Number(p.originalSnapshot?.category_id || 0);
+        const origType = Number(p.originalSnapshot?.type_id || 0);
+        return (origCat > 0 && Number(p.category_id) !== origCat) || (origType > 0 && Number(p.type_id) !== origType);
+      };
+
+      const catItems = items.filter(isCatOrTypeChanged);
+      const directItems = items.filter(p => !isCatOrTypeChanged(p));
+
+      // Ensure target category attributes schema is loaded for cross-category items
+      if (catItems.length > 0) {
+        await ensureCategoryAttrsLoaded(store, catItems);
+      }
+
+      const attrItems = directItems.filter(p => Array.isArray(p.attributes) && p.attributes.length > 0);
+      const validImgItems = directItems
         .filter(p => (p.offer_id || p.product_id) && Array.isArray(p.images) && p.images.length > 0 && JSON.stringify(p.images) !== JSON.stringify(p.originalSnapshot?.images))
         .map(p => ({ p, urls: p.images.filter(u => String(u).startsWith("http")) }))
         .filter(x => x.urls.length > 0);
-      const priceItems = items.filter(p => p.price !== p.originalSnapshot?.price && Number(p.price) > 0);
+      const priceItems = directItems.filter(p => p.price !== p.originalSnapshot?.price && Number(p.price) > 0);
 
-      const totalOps = attrItems.length + validImgItems.length + priceItems.length || 1;
+      const totalOps = catItems.length + attrItems.length + validImgItems.length + priceItems.length || 1;
       let doneOps = 0;
       const tick = n => {
         doneOps += n;
         if (onProgress) onProgress(Math.min(100, Math.round((doneOps / totalOps) * 100)));
       };
 
-      // Run Attributes + Pictures + Prices concurrently in parallel batches
+      // Run Cross-Category (/v3/product/import with new_description_category_id + attr:8229) + Direct 3-channel concurrently
       await Promise.all([
+        runConcurrentBatches(catItems, 50, 4, async batch => {
+          await ozonApiPost(store, "/v3/product/import", {
+            items: batch.map(p => {
+              const oldCatId = Number(p.originalSnapshot?.category_id || p.category_id);
+              const newCatId = Number(p.category_id);
+              const targetSchema = state.categoryAttrCache[`${newCatId}_${p.type_id}`] || [];
+              const allowedIds = new Set(targetSchema.map(a => Number(a.id)));
+              // Keep universal attributes or attributes valid in target schema, and force attr:8229 to new type_id
+              const universalIds = new Set([85, 9048, 4191, 4180]);
+              const cleanedAttrs = (p.attributes || [])
+                .filter(a => Number(a.id) !== 8229 && (allowedIds.size === 0 || allowedIds.has(Number(a.id)) || universalIds.has(Number(a.id))))
+                .map(a => ({ id: a.id, complex_id: a.complex_id || 0, values: a.values || [] }));
+              cleanedAttrs.push({
+                id: 8229,
+                complex_id: 0,
+                values: [{ dictionary_value_id: Number(p.type_id) }]
+              });
+
+              const itemPayload = {
+                offer_id: p.offer_id,
+                name: p.name,
+                description_category_id: oldCatId,
+                type_id: Number(p.type_id),
+                price: String(Number(p.price) > 0 ? p.price : (Number(p.old_price) > 0 ? p.old_price : "100")),
+                currency_code: p.currency_code || "RUB",
+                vat: p.vat || "0",
+                images: (p.images || []).filter(u => String(u).startsWith("http")),
+                attributes: cleanedAttrs,
+                depth: p.dimensions.length_mm,
+                width: p.dimensions.width_mm,
+                height: p.dimensions.height_mm,
+                weight: p.dimensions.weight_g,
+                dimension_unit: p.dimension_unit || "mm",
+                weight_unit: p.weight_unit || "g"
+              };
+              if (newCatId && newCatId !== oldCatId) {
+                itemPayload.new_description_category_id = newCatId;
+              }
+              if (Number(p.old_price) > 0) itemPayload.old_price = String(p.old_price);
+              if (p.barcodes && p.barcodes.length > 0) itemPayload.barcode = String(p.barcodes[0]);
+              return itemPayload;
+            })
+          });
+          catSuccess += batch.length;
+          tick(batch.length);
+        }),
         runConcurrentBatches(attrItems, 50, 4, async batch => {
           await ozonApiPost(store, "/v1/product/attributes/update", {
             items: batch.map(p => ({
@@ -1798,7 +1859,7 @@
         })
       ]);
 
-      return { attrSuccess, picSuccess, priceSuccess };
+      return { attrSuccess, picSuccess, priceSuccess, catSuccess };
     }
 
     async function ozonApiPost(store, endpoint, payload) {
@@ -2346,7 +2407,7 @@
           state.progress.pushPct = 100;
           state.progress.pushLabel = `已回传 ${confirmed.length} / ${confirmed.length}`;
           renderAll();
-          showToast(`极速回传完成：共 ${confirmed.length} 条（属性:${stats.attrSuccess} 图片:${stats.picSuccess} 价格:${stats.priceSuccess}）`, "success");
+          showToast(`极速回传完成：共 ${confirmed.length} 条（直改属性:${stats.attrSuccess} 图片:${stats.picSuccess} 价格:${stats.priceSuccess} 跨类目:${stats.catSuccess}）`, "success");
         } catch (err) {
           showToast(`回传失败：${err.message}`, "error");
         }
@@ -2477,7 +2538,7 @@
             p.status = "PUSHED";
             addAuditLog(p.offer_id, "单卡直改回传", "/v1/product/attributes/update", "单卡修改", "PUSHED", `直改属性/图片/价格至 ${store.storeName}（不走导入模板）`);
             renderAll();
-            showToast(`已直改 ${p.offer_id}（属性:${stats.attrSuccess} 图片:${stats.picSuccess} 价格:${stats.priceSuccess}）`, "success");
+            showToast(`已提交 ${p.offer_id}（直改属性:${stats.attrSuccess} 图片:${stats.picSuccess} 跨类目:${stats.catSuccess}）`, "success");
           } catch (err) {
             showToast(`单卡提交失败：${err.message}`, "error");
           }
