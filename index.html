@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.26 · 2026-12-16 00:45</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.27 · 2026-12-16 00:50</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -371,7 +371,7 @@
         category_name_zh: "建材与五金工具",
         children: [
           {
-            description_category_id: 17028945,
+            description_category_id: 17028845,
             category_name_ru: "Ручной инструмент",
             category_name_zh: "手动工具",
             types: [
@@ -913,8 +913,8 @@
       const actions = [];
       // 1. Category / Type fix if flagged
       if (p.errorTargets.includes("CATEGORY_TYPE") && p.matchCandidates.length > 0) {
-        const best = p.matchCandidates.find(c => c.type_id !== p.type_id) || p.matchCandidates[0];
-        if (best && best.type_id !== p.type_id) {
+        const best = p.matchCandidates.find(c => Number(c.type_id) !== Number(p.type_id) && c.score >= 55);
+        if (best && Number(best.type_id) !== Number(p.type_id)) {
           addAuditLog(p.offer_id, actor, "类目匹配建议", "type_id", `${p.type_name} (${p.type_id})`, `${best.type_name_zh} (${best.type_id})`, `根据标题与描述匹配官方类目（匹配度 ${best.score}%）`);
           p.category_id = best.description_category_id;
           p.type_id = best.type_id;
@@ -1864,13 +1864,24 @@
         return (origCat > 0 && Number(p.category_id) !== origCat) || (origType > 0 && Number(p.type_id) !== origType);
       };
 
-      const catItems = items.filter(isCatOrTypeChanged);
-      const directItems = items.filter(p => !isCatOrTypeChanged(p));
-
-      // Ensure target category attributes schema is loaded for cross-category items
+      let catItems = items.filter(isCatOrTypeChanged);
       if (catItems.length > 0) {
-        await ensureCategoryAttrsLoaded(store, catItems);
+        if (state.typeToCategoryMap.size < 500) {
+          await fetchLiveCategoryTree(store);
+        }
+        // Resolve exact live description_category_id for every target type_id from OZON's live tree
+        for (const p of catItems) {
+          const exactCat = state.typeToCategoryMap.get(Number(p.type_id));
+          if (exactCat) p.category_id = exactCat;
+        }
+        // Re-evaluate after resolving exact live category_id (avoid false cross-category push if unchanged)
+        catItems = items.filter(isCatOrTypeChanged);
+        if (catItems.length > 0) {
+          await ensureCategoryAttrsLoaded(store, catItems);
+        }
       }
+      const catSet = new Set(catItems);
+      const directItems = items.filter(p => !catSet.has(p));
 
       const attrItems = directItems.filter(p => Array.isArray(p.attributes) && p.attributes.length > 0);
       const validImgItems = directItems
