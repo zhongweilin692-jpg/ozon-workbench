@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.27 · 2026-12-16 00:50</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.29 · 2026-12-16 00:58</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -71,10 +71,16 @@
           <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
           <span>上传官方报错表</span>
         </button>
-        <button id="btnSyncTree" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
-          <i data-lucide="folder-tree" class="w-3.5 h-3.5"></i>
-          <span>官方类目树</span>
-        </button>
+        <div class="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+          <button id="btnSyncTree" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition">
+            <i data-lucide="folder-tree" class="w-3.5 h-3.5"></i>
+            <span>官方类目树</span>
+          </button>
+          <button id="btnRefreshTree" class="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-blue-600 border-l border-slate-200 hover:bg-blue-50 transition" title="快速从 OZON API 拉取最新中俄双语类目树并刷新所有商品推荐">
+            <i data-lucide="rotate-cw" class="w-3 h-3"></i>
+            <span>同步</span>
+          </button>
+        </div>
         <button id="btnImportModal" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
           <i data-lucide="upload" class="w-3.5 h-3.5"></i>
           <span>导入表格/JSON</span>
@@ -631,62 +637,140 @@
 
     function extractRuTokens(str) {
       const norm = normalizeRuText(str);
-      const stopWords = new Set(["для", "или", "под", "над", "при", "без", "про", "шт", "мм", "см", "кг", "тип", "вид", "из", "на", "по", "от", "до", "со", "во"]);
+      const stopWords = new Set(["для", "или", "под", "над", "при", "без", "про", "шт", "мм", "см", "кг", "тип", "вид", "из", "на", "по", "от", "до", "со", "во", "как", "что", "это", "все"]);
       return norm.split(/[\s,/()-]+/).filter(w => w.length >= 3 && !stopWords.has(w));
     }
 
+    // Extract head noun phrase BEFORE prepositions ("для", "с", "из", "на", "под", "от", ",")
+    // Example: "Пластиковый органайзер для сверл..." -> head: "пластиковый органайзер", modifier: "сверл..."
+    function splitRuHeadAndModifier(title) {
+      const norm = normalizeRuText(title);
+      const splitMatch = norm.match(/^(.+?)\s+(?:для|со?|из|под|от|на|в|к|по)\s+(.+)$/);
+      if (splitMatch) {
+        return { head: splitMatch[1].trim(), modifier: splitMatch[2].trim() };
+      }
+      const commaIdx = norm.indexOf(",");
+      if (commaIdx > 0) {
+        return { head: norm.slice(0, commaIdx).trim(), modifier: norm.slice(commaIdx + 1).trim() };
+      }
+      return { head: norm.trim(), modifier: "" };
+    }
+
+    const RU_SYNONYM_GROUPS = [
+      ["органайзер", "коробка", "ящик", "кейс", "футляр", "лоток", "контейнер", "бокс", "кассета", "держатель"],
+      ["сверло", "сверл", "бур", "буры"],
+      ["бита", "биты", "насадка", "насадки"],
+      ["ключ", "ключи", "головка", "головки", "трещотка"],
+      ["плата", "модуль", "контроллер", "микросхема", "драйвер"],
+      ["лампа", "лампочка", "светодиод", "светильник"],
+      ["фильтр", "фильтрующий", "воздухозаборник"],
+      ["датчик", "сенсор", "термостат", "реле"],
+      ["кнопка", "переключатель", "выключатель", "тумблер"],
+      ["диск", "круг", "шайба", "фреза"],
+      ["уплотнитель", "прокладка", "кольцо", "сальник", "манжета"]
+    ];
+
+    function expandWithSynonyms(tokens) {
+      const out = new Set(tokens);
+      for (const tok of tokens) {
+        const stem = tok.slice(0, 5);
+        for (const grp of RU_SYNONYM_GROUPS) {
+          if (grp.some(g => g.startsWith(stem) || tok.startsWith(g.slice(0, 5)))) {
+            grp.forEach(g => out.add(g));
+          }
+        }
+      }
+      return Array.from(out);
+    }
+
     function computeCategoryMatches(product) {
+      const { head, modifier } = splitRuHeadAndModifier(product.name || "");
+      const headTokens = extractRuTokens(head);
+      const headExpanded = expandWithSynonyms(headTokens);
+      const modTokens = extractRuTokens(modifier);
+      const descTokens = extractRuTokens(product.description || "");
+
+      const headStems = new Set(headTokens.filter(w => w.length >= 4).map(w => w.slice(0, 5)));
+      const headSynStems = new Set(headExpanded.filter(w => w.length >= 4).map(w => w.slice(0, 5)));
+      const modStems = new Set(modTokens.filter(w => w.length >= 4).map(w => w.slice(0, 5)));
+      const descStems = new Set(descTokens.filter(w => w.length >= 4).map(w => w.slice(0, 5)));
+
+      const headNorm = normalizeRuText(head);
       const titleNorm = normalizeRuText(product.name || "");
       const descNorm = normalizeRuText(product.description || "");
-      const titleTokens = extractRuTokens(product.name || "");
-      const descTokens = extractRuTokens(product.description || "");
-      const titleStems = new Set(titleTokens.filter(w => w.length >= 4).map(w => w.slice(0, 5)));
-      const descStems = new Set(descTokens.filter(w => w.length >= 4).map(w => w.slice(0, 5)));
 
       const allLeaves = getAllCategoryLeaves();
       const hasCatErr = Array.isArray(product.errorTargets) && product.errorTargets.includes("CATEGORY_TYPE");
 
       const scored = allLeaves.map(leaf => {
         const ruName = normalizeRuText(leaf.type_name_ru || "");
+        const ruCat = normalizeRuText(leaf.category_name_ru || "");
         const leafTokens = extractRuTokens(`${leaf.type_name_ru || ""} ${leaf.category_name_ru || ""}`);
+        const leafHeadTokens = extractRuTokens(leaf.type_name_ru || "");
         const kwList = Array.from(new Set([...(leaf.keywords || []), ...leafTokens].map(k => normalizeRuText(k).trim()).filter(k => k.length >= 3)));
 
         let rawScore = 0;
         const matchedKeywords = [];
 
-        // Exact Russian type name hit in title/description
-        if (ruName.length >= 4 && titleNorm.includes(ruName)) {
-          rawScore += 45;
+        // 1. Exact Russian type name match in Head Noun Phrase (highest signal!)
+        if (ruName.length >= 4 && headNorm.includes(ruName)) {
+          rawScore += 75;
+          matchedKeywords.push(`主词:${leaf.type_name_ru}`);
+        } else if (ruName.length >= 4 && titleNorm.includes(ruName)) {
+          rawScore += 42;
           matchedKeywords.push(leaf.type_name_ru);
         } else if (ruName.length >= 4 && descNorm.includes(ruName)) {
-          rawScore += 28;
+          rawScore += 24;
           matchedKeywords.push(leaf.type_name_ru);
         }
 
+        // 2. Token & Russian stem scoring: Head Noun Phrase >> Description >> Post-"для" Modifier
+        let headHits = 0;
+        for (const lt of leafHeadTokens) {
+          const lStem = lt.slice(0, 5);
+          if (headTokens.includes(lt)) {
+            rawScore += 44;
+            headHits++;
+            matchedKeywords.push(`主词:${lt}`);
+          } else if (lt.length >= 4 && headStems.has(lStem)) {
+            rawScore += 32;
+            headHits++;
+            matchedKeywords.push(`主词:${lt}`);
+          } else if (lt.length >= 4 && headSynStems.has(lStem)) {
+            rawScore += 22;
+            headHits++;
+            matchedKeywords.push(`近义:${lt}`);
+          }
+        }
+
         for (const kw of kwList) {
-          if (titleNorm.includes(kw)) {
-            rawScore += 24;
+          const kStem = kw.slice(0, 5);
+          if (headNorm.includes(kw)) {
+            rawScore += 18;
             matchedKeywords.push(kw);
           } else if (descNorm.includes(kw)) {
-            rawScore += 12;
+            rawScore += 10;
             matchedKeywords.push(kw);
           } else if (kw.length >= 4) {
-            const stem = kw.slice(0, 5);
-            if (titleStems.has(stem)) {
-              rawScore += 15;
-              matchedKeywords.push(kw);
-            } else if (descStems.has(stem)) {
-              rawScore += 7;
-              matchedKeywords.push(kw);
+            if (descStems.has(kStem)) {
+              rawScore += 6;
+            } else if (modStems.has(kStem) && headHits === 0) {
+              // Only matched words AFTER "для/с" (e.g. "сверл" in "Органайзер для сверл") -> low weight!
+              rawScore += 4;
             }
           }
         }
 
+        // Boost if secondary category name also aligns with description/head
+        if (ruCat && (headTokens.some(t => ruCat.includes(t.slice(0, 5))) || descTokens.some(t => t.length >= 5 && ruCat.includes(t.slice(0, 5))))) {
+          rawScore += 8;
+        }
+
         const isSameCat = product.category_id && Number(leaf.description_category_id) === Number(product.category_id);
         const isCurrentType = Number(leaf.type_id) === Number(product.type_id);
-        let score = rawScore > 0 ? Math.min(99, 45 + rawScore) : 15;
-        if (isSameCat && !isCurrentType) score = Math.min(99, score + 4);
-        if (hasCatErr && isCurrentType) score = Math.max(5, score - 30);
+        let score = rawScore > 0 ? Math.min(99, 35 + rawScore) : 15;
+        if (isSameCat && !isCurrentType && headHits > 0) score = Math.min(99, score + 3);
+        if (hasCatErr && isCurrentType) score = Math.max(5, score - 35);
 
         return {
           ...leaf,
@@ -1239,7 +1323,7 @@
               </div>
               <div class="text-[11px] text-slate-600">当前类型：<span class="font-medium text-slate-900">${p.type_name}</span></div>
               <select id="manualCategorySelect" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
-                <option value="">-- 当前二级类目下可选类型 --</option>
+                <option value="">-- 俄语智能匹配推荐类型（支持跨类目） --</option>
                 ${p.matchCandidates.map(c => `
                   <option value="${c.type_id}" ${c.type_id === p.type_id ? 'selected' : ''}>
                     [${c.score}% · ${c.sameCategory ? "同二级类目" : "跨二级类目"}] ${c.type_name_zh} (${c.type_name_ru}) — type_id:${c.type_id}${c.matchedKeywords && c.matchedKeywords.length ? " [命中: " + c.matchedKeywords.join("/") + "]" : ""}
@@ -1916,6 +2000,19 @@
                 complex_id: 0,
                 values: [{ dictionary_value_id: Number(p.type_id) }]
               });
+              // Auto-fill missing required attributes for the target category so cross-category import succeeds
+              const presentIds = new Set(cleanedAttrs.map(a => Number(a.id)));
+              for (const reqAttr of targetSchema.filter(a => a.is_required)) {
+                const rid = Number(reqAttr.id);
+                if (presentIds.has(rid)) continue;
+                if (rid === 85) {
+                  cleanedAttrs.push({ id: 85, complex_id: 0, values: [{ value: "Нет бренда" }] });
+                } else if (rid === 9048) {
+                  cleanedAttrs.push({ id: 9048, complex_id: 0, values: [{ value: String(p.offer_id || "").split("@")[0] }] });
+                } else if (rid === 4191 && p.description) {
+                  cleanedAttrs.push({ id: 4191, complex_id: 0, values: [{ value: p.description }] });
+                }
+              }
 
               const itemPayload = {
                 offer_id: p.offer_id,
@@ -2334,7 +2431,8 @@
           const fetchedProducts = [];
           if (missingOfferIds.length > 0 && store.clientId && store.apiKey) {
             showToast(`表格识别到 ${allOfferIds.length} 个 SKU，正在为其中 ${missingOfferIds.length} 个补拉 OZON 线上详情...`, "info");
-            const treePromise = state.typeToCategoryMap.size < 100 ? fetchLiveCategoryTree(store) : Promise.resolve();
+            const hasRuTree = OZON_CATEGORY_TREE.some(r => (r.children || []).some(c => (c.types || []).some(t => /[а-яё]/i.test(t.type_name_ru || ""))));
+          const treePromise = (state.typeToCategoryMap.size < 500 || !hasRuTree) ? fetchLiveCategoryTree(store) : Promise.resolve();
             const chunks = [];
             for (let i = 0; i < missingOfferIds.length; i += 100) {
               chunks.push(missingOfferIds.slice(i, i + 100));
@@ -2497,7 +2595,8 @@
 
         try {
           // 0. Start live category tree fetch in parallel (don't block if already cached!)
-          const treePromise = state.typeToCategoryMap.size < 100 ? fetchLiveCategoryTree(store) : Promise.resolve();
+          const hasRuTree = OZON_CATEGORY_TREE.some(r => (r.children || []).some(c => (c.types || []).some(t => /[а-яё]/i.test(t.type_name_ru || ""))));
+          const treePromise = (state.typeToCategoryMap.size < 500 || !hasRuTree) ? fetchLiveCategoryTree(store) : Promise.resolve();
 
           // 1. Paginate /v3/product/list with max limit=1000
           let allListItems = [];
@@ -2612,6 +2711,32 @@
           }).catch(() => {});
         } catch (err) {
           showToast(`同步失败：${err.message}（请确认本地代理 ozon_proxy.py 已在 18080 端口运行）`, "error");
+        }
+      });
+
+      // Quick Refresh Official Bilingual Category Tree without opening modal
+      document.getElementById("btnRefreshTree").addEventListener("click", async () => {
+        const store = state.stores.find(s => s.id === state.activeStoreId);
+        if (!store) {
+          showToast("请先选择或配置店铺 API", "error");
+          return;
+        }
+        const btn = document.getElementById("btnRefreshTree");
+        const prevHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<span class="animate-spin inline-block w-3 h-3 border-2 border-blue-600 border-t-transparent rounded-full"></span><span>同步中</span>`;
+        try {
+          await fetchLiveCategoryTree(store);
+          state.products.forEach(p => { p.matchCandidates = computeCategoryMatches(p); });
+          saveWorkspaceToStorage();
+          renderAll();
+          showToast(`已刷新最新官方双语类目树（共 ${state.typeToCategoryMap.size} 个末级类型），已重新匹配推荐类目`, "success");
+        } catch (err) {
+          showToast(`类目树同步失败：${err.message}`, "error");
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = prevHtml;
+          if (window.lucide) lucide.createIcons();
         }
       });
 
