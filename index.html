@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.10 · 2026-12-15 19:07</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.12 · 2026-12-15 22:02</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -434,6 +434,7 @@
       activeApiTab: "single",
       lastSyncTime: "未同步",
       categoryAttrCache: {},
+      typeToCategoryMap: new Map(),
       progress: {
         syncLabel: "待同步", syncPct: 0,
         pushLabel: "待回传", pushPct: 0
@@ -457,6 +458,42 @@
     function saveStoresToStorage() {
       try {
         localStorage.setItem("ozon_workbench_stores", JSON.stringify(state.stores));
+        localStorage.setItem("ozon_workbench_active_store", state.activeStoreId || "");
+      } catch (e) {}
+    }
+
+    function saveWorkspaceToStorage() {
+      try {
+        localStorage.setItem("ozon_workbench_products", JSON.stringify(state.products));
+        localStorage.setItem("ozon_workbench_logs", JSON.stringify(state.auditLogs.slice(0, 500)));
+        localStorage.setItem("ozon_workbench_sync_time", state.lastSyncTime || "未同步");
+      } catch (e) {
+        // Ignore quota exceeded
+      }
+    }
+
+    function loadWorkspaceFromStorage() {
+      try {
+        const activeId = localStorage.getItem("ozon_workbench_active_store");
+        if (activeId && state.stores.some(x => x.id === activeId)) {
+          state.activeStoreId = activeId;
+        }
+        const prods = localStorage.getItem("ozon_workbench_products");
+        const logs = localStorage.getItem("ozon_workbench_logs");
+        const syncTime = localStorage.getItem("ozon_workbench_sync_time");
+        if (prods) {
+          state.products = JSON.parse(prods) || [];
+          state.selectedOfferId = state.products[0]?.offer_id || null;
+        }
+        if (logs) state.auditLogs = JSON.parse(logs) || [];
+        if (syncTime && syncTime !== "未同步") {
+          state.lastSyncTime = syncTime;
+          const badge = document.getElementById("syncBadge");
+          if (badge && state.products.length > 0) {
+            badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200";
+            badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>已缓存 · ${state.products.length} 条报错 (${syncTime})`;
+          }
+        }
       } catch (e) {}
     }
 
@@ -1273,6 +1310,7 @@
       renderFilterTabs();
       renderProductTable();
       renderDetailPanel();
+      saveWorkspaceToStorage();
       if (window.lucide) window.lucide.createIcons();
     }
 
@@ -1448,6 +1486,71 @@
       }
     }
 
+    function parseOzonCategoryTree(treeResult) {
+      const roots = [];
+      const typeMap = new Map();
+      function walk(node, parentCatId, parentCatName) {
+        const curCatId = node.description_category_id || parentCatId;
+        const curCatName = node.category_name || parentCatName;
+        const children = node.children || [];
+        const directTypes = [];
+        const subCats = [];
+        for (const ch of children) {
+          if (ch.type_id) {
+            directTypes.push({
+              type_id: ch.type_id,
+              type_name_ru: ch.type_name || "",
+              type_name_zh: ch.type_name || "",
+              keywords: String(ch.type_name || "").split(/[\s,/]+/).filter(Boolean)
+            });
+            if (curCatId) typeMap.set(Number(ch.type_id), Number(curCatId));
+          } else if (ch.description_category_id) {
+            const sub = walk(ch, ch.description_category_id, ch.category_name || "");
+            subCats.push(...sub);
+          }
+        }
+        const res = [];
+        if (directTypes.length > 0 && curCatId) {
+          res.push({
+            description_category_id: curCatId,
+            category_name_ru: curCatName,
+            category_name_zh: curCatName,
+            types: directTypes
+          });
+        }
+        return res.concat(subCats);
+      }
+
+      for (const r of (treeResult || [])) {
+        const leaves = walk(r, r.description_category_id, r.category_name || "");
+        if (leaves.length > 0) {
+          roots.push({
+            description_category_id: r.description_category_id,
+            category_name_ru: r.category_name || "",
+            category_name_zh: r.category_name || "",
+            children: leaves
+          });
+        }
+      }
+      return { roots, typeMap };
+    }
+
+    async function fetchLiveCategoryTree(store) {
+      if (!store) return;
+      try {
+        const treeRes = await ozonApiPost(store, "/v1/description-category/tree", { language: "ZH_HANS" });
+        if (Array.isArray(treeRes?.result) && treeRes.result.length > 0) {
+          const { roots, typeMap } = parseOzonCategoryTree(treeRes.result);
+          if (roots.length > 0) {
+            OZON_CATEGORY_TREE = roots;
+            state.typeToCategoryMap = typeMap;
+          }
+        }
+      } catch (e) {
+        console.warn("fetchLiveCategoryTree error:", e);
+      }
+    }
+
     async function ozonApiPost(store, endpoint, payload) {
       const gw = (store.gateway || "http://127.0.0.1:18080").replace(/\/$/, "");
       const resp = await fetch(`${gw}${endpoint}`, {
@@ -1469,7 +1572,7 @@
     // =========================================================================
     document.addEventListener("DOMContentLoaded", () => {
       loadStoresFromStorage();
-      initProducts([]);
+      loadWorkspaceFromStorage();
       renderAll();
 
       // Store API Modal
@@ -1617,6 +1720,9 @@
         showToast(`正在分页拉取 ${store.storeName} 的在线错误商品与库存...`, "info");
 
         try {
+          // 0. Always sync live official category tree first so category_id <-> type_id mapping is 100% accurate
+          await fetchLiveCategoryTree(store);
+
           // 1. Paginate /v3/product/list
           let allListItems = [];
           let lastId = "";
@@ -1703,6 +1809,7 @@
 
           await ensureCategoryAttrsLoaded(store, erroredProducts);
           initProducts(erroredProducts);
+          state.lastSyncTime = `${store.storeName} ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
           const badge = document.getElementById("syncBadge");
           badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200";
           badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>已同步 ${store.storeName} · ${erroredProducts.length} 条报错`;
@@ -1717,32 +1824,11 @@
       document.getElementById("btnSyncTree").addEventListener("click", async () => {
         const store = state.stores.find(s => s.id === state.activeStoreId);
         if (store) {
-          try {
-            const treeRes = await ozonApiPost(store, "/v1/description-category/tree", { language: "ZH_HANS" });
-            if (Array.isArray(treeRes?.result) && treeRes.result.length > 0) {
-              const converted = [];
-              for (const r of treeRes.result) {
-                const children = [];
-                for (const c of (r.children || [])) {
-                  const types = (c.children || []).filter(x => x.type_id).map(t => ({
-                    type_id: t.type_id,
-                    type_name_ru: t.type_name || "",
-                    type_name_zh: t.type_name || "",
-                    keywords: String(t.type_name || "").split(/[\s,/]+/).filter(Boolean)
-                  }));
-                  if (types.length > 0) {
-                    children.push({ description_category_id: c.description_category_id, category_name_ru: c.category_name || "", category_name_zh: c.category_name || "", types });
-                  }
-                }
-                if (children.length > 0) converted.push({ description_category_id: r.description_category_id, category_name_ru: r.category_name || "", category_name_zh: r.category_name || "", children });
-              }
-              if (converted.length > 0) {
-                OZON_CATEGORY_TREE = converted;
-                state.products.forEach(p => { p.matchCandidates = computeCategoryMatches(p); });
-                showToast("已从 OZON API 同步最新官方类目树", "success");
-              }
-            }
-          } catch (e) {}
+          await fetchLiveCategoryTree(store);
+          state.products.forEach(p => { p.matchCandidates = computeCategoryMatches(p); });
+          if (state.typeToCategoryMap.size > 0) {
+            showToast(`已从 OZON API 同步最新官方类目树（共 ${state.typeToCategoryMap.size} 个末级类型）`, "success");
+          }
         }
         renderCategoryTreeModal("");
         document.getElementById("treeModal").classList.remove("hidden");
@@ -1963,6 +2049,16 @@
           return;
         }
         try {
+          if (state.typeToCategoryMap.size === 0) {
+            await fetchLiveCategoryTree(store);
+          }
+          for (const p of confirmed) {
+            const exactCatId = state.typeToCategoryMap.get(Number(p.type_id));
+            if (exactCatId && exactCatId !== Number(p.category_id)) {
+              addAuditLog(p.offer_id, "类目校验校准", "description_category_id", p.category_id, exactCatId, `按官方类目树自动匹配 type_id:${p.type_id} 所属的末级类别`);
+              p.category_id = exactCatId;
+            }
+          }
           let pushedTotal = 0;
           for (let i = 0; i < confirmed.length; i += 50) {
             const batch = confirmed.slice(i, i + 50);
