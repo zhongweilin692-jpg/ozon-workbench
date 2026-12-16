@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.17 · 2026-12-15 22:30</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.18 · 2026-12-15 22:37</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -1672,8 +1672,14 @@
         },
         body: JSON.stringify(payload)
       });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
+      const rawText = await resp.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch (e) {
+        throw new Error(`${endpoint} 返回非JSON (HTTP ${resp.status}): ${rawText.slice(0, 80)}`);
+      }
+      if (!resp.ok) throw new Error(`${endpoint} (HTTP ${resp.status}): ${data.message || rawText.slice(0, 80)}`);
       return data;
     }
 
