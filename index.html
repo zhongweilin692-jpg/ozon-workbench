@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.23 · 2026-12-16 00:25</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.26 · 2026-12-16 00:45</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -65,6 +65,11 @@
         <button id="btnSyncErrors" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white ozon-blue ozon-blue-hover shadow-sm transition">
           <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
           <span>同步在线报错</span>
+        </button>
+        <input id="officialErrorTableInput" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+        <button id="btnUploadOfficialTable" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-800 hover:bg-amber-100 transition" title="针对当前选中店铺上传 OZON 后台导出的「有错误的商品」Excel/CSV，自动匹配表格内 SKU 并拉取详情生成修改方案">
+          <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+          <span>上传官方报错表</span>
         </button>
         <button id="btnSyncTree" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
           <i data-lucide="folder-tree" class="w-3.5 h-3.5"></i>
@@ -554,6 +559,11 @@
         if (logs) state.auditLogs = JSON.parse(logs) || [];
         const attrCache = localStorage.getItem("ozon_workbench_attr_cache");
         if (attrCache) state.categoryAttrCache = JSON.parse(attrCache) || {};
+        const treeRootsRaw = localStorage.getItem("ozon_workbench_tree_roots");
+        if (treeRootsRaw) {
+          const parsedRoots = JSON.parse(treeRootsRaw);
+          if (Array.isArray(parsedRoots) && parsedRoots.length > 0) OZON_CATEGORY_TREE = parsedRoots;
+        }
         const typeMapRaw = localStorage.getItem("ozon_workbench_type_map");
         if (typeMapRaw) state.typeToCategoryMap = new Map(JSON.parse(typeMapRaw) || []);
 
@@ -615,29 +625,79 @@
       return { targets: Array.from(targets), hasProhibited };
     }
 
+    function normalizeRuText(str) {
+      return String(str || "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9\s/-]+/g, " ");
+    }
+
+    function extractRuTokens(str) {
+      const norm = normalizeRuText(str);
+      const stopWords = new Set(["для", "или", "под", "над", "при", "без", "про", "шт", "мм", "см", "кг", "тип", "вид", "из", "на", "по", "от", "до", "со", "во"]);
+      return norm.split(/[\s,/()-]+/).filter(w => w.length >= 3 && !stopWords.has(w));
+    }
+
     function computeCategoryMatches(product) {
-      const text = `${product.name || ""} ${product.description || ""}`.toLowerCase();
+      const titleNorm = normalizeRuText(product.name || "");
+      const descNorm = normalizeRuText(product.description || "");
+      const titleTokens = extractRuTokens(product.name || "");
+      const descTokens = extractRuTokens(product.description || "");
+      const titleStems = new Set(titleTokens.filter(w => w.length >= 4).map(w => w.slice(0, 5)));
+      const descStems = new Set(descTokens.filter(w => w.length >= 4).map(w => w.slice(0, 5)));
+
       const allLeaves = getAllCategoryLeaves();
-      // OZON rule: existing cards can only switch to type_ids under their current 二级类目 (description_category_id)
-      const sameCatLeaves = product.category_id ? allLeaves.filter(l => Number(l.description_category_id) === Number(product.category_id)) : [];
-      const pool = sameCatLeaves.length > 0 ? sameCatLeaves : allLeaves;
-      const scored = pool.map(leaf => {
-        let hits = 0;
+      const hasCatErr = Array.isArray(product.errorTargets) && product.errorTargets.includes("CATEGORY_TYPE");
+
+      const scored = allLeaves.map(leaf => {
+        const ruName = normalizeRuText(leaf.type_name_ru || "");
+        const leafTokens = extractRuTokens(`${leaf.type_name_ru || ""} ${leaf.category_name_ru || ""}`);
+        const kwList = Array.from(new Set([...(leaf.keywords || []), ...leafTokens].map(k => normalizeRuText(k).trim()).filter(k => k.length >= 3)));
+
+        let rawScore = 0;
         const matchedKeywords = [];
-        for (const kw of leaf.keywords) {
-          if (kw && text.includes(kw.toLowerCase())) {
-            hits += 1;
+
+        // Exact Russian type name hit in title/description
+        if (ruName.length >= 4 && titleNorm.includes(ruName)) {
+          rawScore += 45;
+          matchedKeywords.push(leaf.type_name_ru);
+        } else if (ruName.length >= 4 && descNorm.includes(ruName)) {
+          rawScore += 28;
+          matchedKeywords.push(leaf.type_name_ru);
+        }
+
+        for (const kw of kwList) {
+          if (titleNorm.includes(kw)) {
+            rawScore += 24;
             matchedKeywords.push(kw);
+          } else if (descNorm.includes(kw)) {
+            rawScore += 12;
+            matchedKeywords.push(kw);
+          } else if (kw.length >= 4) {
+            const stem = kw.slice(0, 5);
+            if (titleStems.has(stem)) {
+              rawScore += 15;
+              matchedKeywords.push(kw);
+            } else if (descStems.has(stem)) {
+              rawScore += 7;
+              matchedKeywords.push(kw);
+            }
           }
         }
-        let score = hits > 0 ? Math.min(98, 60 + hits * 12) : 25;
-        if (sameCatLeaves.length > 0 && Number(leaf.type_id) !== Number(product.type_id)) {
-          score += 5;
-        }
-        return { ...leaf, score, matchedKeywords, sameCategory: sameCatLeaves.length > 0 };
+
+        const isSameCat = product.category_id && Number(leaf.description_category_id) === Number(product.category_id);
+        const isCurrentType = Number(leaf.type_id) === Number(product.type_id);
+        let score = rawScore > 0 ? Math.min(99, 45 + rawScore) : 15;
+        if (isSameCat && !isCurrentType) score = Math.min(99, score + 4);
+        if (hasCatErr && isCurrentType) score = Math.max(5, score - 30);
+
+        return {
+          ...leaf,
+          score,
+          matchedKeywords: Array.from(new Set(matchedKeywords)).slice(0, 4),
+          sameCategory: Boolean(isSameCat)
+        };
       });
+
       scored.sort((a, b) => b.score - a.score);
-      return scored.slice(0, 8);
+      return scored.slice(0, 12);
     }
 
     function initProducts(rawList) {
@@ -1015,8 +1075,10 @@
         btn.className = `stock-tab-btn px-2.5 py-1 rounded-md text-xs transition ${active ? 'font-semibold bg-white text-slate-900 shadow-xs' : 'font-medium text-slate-600 hover:text-slate-900'}`;
       });
 
+      const tableCount = state.products.filter(p => p.fromOfficialTable).length;
       const tabs = [
         { key: "ALL", label: "全部报错" },
+        ...(tableCount > 0 ? [{ key: "OFFICIAL_TABLE", label: "📄 报错表SKU" }] : []),
         { key: "CATEGORY_TYPE", label: "类目/类型" },
         { key: "ATTRIBUTES", label: "属性报错" },
         { key: "IMAGES", label: "图片报错" },
@@ -1024,7 +1086,11 @@
         { key: "DIMENSIONS", label: "尺寸重量" }
       ];
       document.getElementById("categoryFilterTabs").innerHTML = tabs.map(t => {
-        const count = t.key === "ALL" ? state.products.length : state.products.filter(p => p.errorTargets.includes(t.key)).length;
+        const count = t.key === "ALL"
+          ? state.products.length
+          : t.key === "OFFICIAL_TABLE"
+            ? tableCount
+            : state.products.filter(p => p.errorTargets.includes(t.key)).length;
         const active = state.filterCategory === t.key;
         return `
           <button data-cat="${t.key}" class="cat-tab-btn px-2 py-1 rounded-lg text-[11px] font-medium transition ${active ? 'ozon-blue text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
@@ -1039,7 +1105,8 @@
       return state.products.filter(p => {
         if (state.filterStock === "IN_STOCK" && p.stock <= 0) return false;
         if (state.filterStock === "OUT_OF_STOCK" && p.stock > 0) return false;
-        if (state.filterCategory !== "ALL" && !p.errorTargets.includes(state.filterCategory)) return false;
+        if (state.filterCategory === "OFFICIAL_TABLE" && !p.fromOfficialTable) return false;
+        if (state.filterCategory !== "ALL" && state.filterCategory !== "OFFICIAL_TABLE" && !p.errorTargets.includes(state.filterCategory)) return false;
         if (state.filterStatus !== "ALL" && p.status !== state.filterStatus) return false;
         if (q) {
           const errText = (p.errors || []).map(e => `${e.code || ""} ${e.message || ""}`).join(" ").toLowerCase();
@@ -1080,7 +1147,7 @@
                   ${isUrl ? `<img src="${firstImg}" alt="" class="w-full h-full object-cover" />` : `<i data-lucide="package" class="w-4 h-4 text-slate-400"></i>`}
                 </div>
                 <div class="min-w-0">
-                  <div class="font-mono font-semibold text-slate-900 text-[11px]">${p.offer_id}</div>
+                  <div class="font-mono font-semibold text-slate-900 text-[11px] flex items-center gap-1 flex-wrap"><span>${p.offer_id}</span>${p.fromOfficialTable ? `<span class="px-1 py-0 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-sans font-semibold">报错表</span>` : ""}</div>
                   <div class="text-slate-600 line-clamp-2 mt-0.5 leading-snug max-w-[200px]">${p.name}</div>
                 </div>
               </div>
@@ -1098,7 +1165,16 @@
               <div class="text-[11px] text-slate-500 line-clamp-2 max-w-[190px]" title="${firstErrMsg}">${firstErrMsg}</div>
             </td>
             <td class="py-2.5 px-3 align-top text-right whitespace-nowrap">
-              <span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium ${stMeta.cls}">${stMeta.label}</span>
+              <div class="flex flex-col items-end gap-1">
+                <span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium ${stMeta.cls}">${stMeta.label}</span>
+                ${p.catChangeResult ? (
+                  p.catChangeResult.status === "SUCCESS"
+                    ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300" title="${p.catChangeResult.message || ''}">✅ 类目修改成功</span>`
+                    : p.catChangeResult.status === "FAILED"
+                      ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800 border border-rose-300" title="${p.catChangeResult.message || ''}">❌ 类目修改失败</span>`
+                      : `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300" title="${p.catChangeResult.message || ''}">⏳ 类目校验中</span>`
+                ) : ""}
+              </div>
             </td>
           </tr>
         `;
@@ -1166,17 +1242,39 @@
                 <option value="">-- 当前二级类目下可选类型 --</option>
                 ${p.matchCandidates.map(c => `
                   <option value="${c.type_id}" ${c.type_id === p.type_id ? 'selected' : ''}>
-                    [${c.score}%] ${c.type_name_zh} (${c.type_name_ru}) — type_id:${c.type_id}
+                    [${c.score}% · ${c.sameCategory ? "同二级类目" : "跨二级类目"}] ${c.type_name_zh} (${c.type_name_ru}) — type_id:${c.type_id}${c.matchedKeywords && c.matchedKeywords.length ? " [命中: " + c.matchedKeywords.join("/") + "]" : ""}
                   </option>
                 `).join("")}
               </select>
               <div class="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
                 已支持 OZON 官方 API 跨类目修改（<code class="font-mono">new_description_category_id</code> + <code class="font-mono">attr:8229</code>）：未改类目时走直改接口（不走导入）；修改了类目/类型时自动通过 <code class="font-mono">/v3/product/import</code> 传新旧类目与类型字典值，并自动过滤匹配目标类目属性。
               </div>
-              <div class="flex items-center gap-2 pt-1">
+              <div class="flex flex-wrap items-center gap-2 pt-1">
                 <button id="btnOpenTreeForCard" type="button" class="px-2.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 text-blue-700 text-[11px] font-semibold hover:bg-blue-100">查看全类目树参考</button>
                 <button id="btnPushSingleCard" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">提交此卡片修改 (自动匹配直改/跨类目API)</button>
+                ${p.catChangeResult ? `<button id="btnVerifyCategoryChange" type="button" class="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold">复核类目修改结果</button>` : ""}
               </div>
+              ${p.catChangeResult ? `
+                <div class="text-[11px] rounded-lg p-2.5 border ${
+                  p.catChangeResult.status === "SUCCESS"
+                    ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                    : p.catChangeResult.status === "FAILED"
+                      ? "bg-rose-50 border-rose-300 text-rose-900"
+                      : "bg-amber-50 border-amber-300 text-amber-900"
+                }">
+                  <div class="font-semibold flex items-center justify-between">
+                    <span>${
+                      p.catChangeResult.status === "SUCCESS"
+                        ? "✅ 类目修改成功（已通过 OZON 接口复核）"
+                        : p.catChangeResult.status === "FAILED"
+                          ? "❌ 类目修改失败"
+                          : "⏳ 类目修改处理中（可点击「复核类目修改结果」）"
+                    }</span>
+                    <span class="font-mono text-[10px] opacity-75">${p.catChangeResult.checkedAt || ""}</span>
+                  </div>
+                  <div class="mt-1 text-[10px] leading-relaxed">${p.catChangeResult.message || ""}</div>
+                </div>
+              ` : ""}
               ${schemaAttrs.length > 0 ? `
                 <div class="text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg">
                   该类目官方必填属性：${schemaAttrs.filter(a => a.is_required).map(a => `${a.name}(${a.id})`).join("、") || "无额外必填"}
@@ -1651,22 +1749,44 @@
       }
     }
 
-    function parseOzonCategoryTree(treeResult) {
+    function parseOzonCategoryTree(zhTreeResult, ruTreeResult) {
+      const ruTypeMap = new Map();
+      const ruCatMap = new Map();
+      function indexRu(nodes) {
+        for (const n of (nodes || [])) {
+          if (n.description_category_id && n.category_name) {
+            ruCatMap.set(Number(n.description_category_id), n.category_name);
+          }
+          if (n.type_id && n.type_name) {
+            ruTypeMap.set(Number(n.type_id), n.type_name);
+          }
+          if (Array.isArray(n.children)) indexRu(n.children);
+        }
+      }
+      indexRu(ruTreeResult || []);
+
       const roots = [];
       const typeMap = new Map();
       function walk(node, parentCatId, parentCatName) {
         const curCatId = node.description_category_id || parentCatId;
         const curCatName = node.category_name || parentCatName;
+        const curCatNameRu = ruCatMap.get(Number(curCatId)) || curCatName;
         const children = node.children || [];
         const directTypes = [];
         const subCats = [];
         for (const ch of children) {
           if (ch.type_id) {
+            const typeNameZh = ch.type_name || "";
+            const typeNameRu = ruTypeMap.get(Number(ch.type_id)) || typeNameZh;
+            const kws = Array.from(new Set([
+              ...String(typeNameRu).split(/[\s,/()-]+/),
+              ...String(typeNameZh).split(/[\s,/()-]+/)
+            ].filter(w => w.length >= 2)));
             directTypes.push({
               type_id: ch.type_id,
-              type_name_ru: ch.type_name || "",
-              type_name_zh: ch.type_name || "",
-              keywords: String(ch.type_name || "").split(/[\s,/]+/).filter(Boolean)
+              type_name_ru: typeNameRu,
+              type_name_zh: typeNameZh,
+              keywords: kws
             });
             if (curCatId) typeMap.set(Number(ch.type_id), Number(curCatId));
           } else if (ch.description_category_id) {
@@ -1678,7 +1798,7 @@
         if (directTypes.length > 0 && curCatId) {
           res.push({
             description_category_id: curCatId,
-            category_name_ru: curCatName,
+            category_name_ru: curCatNameRu,
             category_name_zh: curCatName,
             types: directTypes
           });
@@ -1686,12 +1806,12 @@
         return res.concat(subCats);
       }
 
-      for (const r of (treeResult || [])) {
+      for (const r of (zhTreeResult || [])) {
         const leaves = walk(r, r.description_category_id, r.category_name || "");
         if (leaves.length > 0) {
           roots.push({
             description_category_id: r.description_category_id,
-            category_name_ru: r.category_name || "",
+            category_name_ru: ruCatMap.get(Number(r.description_category_id)) || r.category_name || "",
             category_name_zh: r.category_name || "",
             children: leaves
           });
@@ -1703,12 +1823,18 @@
     async function fetchLiveCategoryTree(store) {
       if (!store) return;
       try {
-        const treeRes = await ozonApiPost(store, "/v1/description-category/tree", { language: "ZH_HANS" });
-        if (Array.isArray(treeRes?.result) && treeRes.result.length > 0) {
-          const { roots, typeMap } = parseOzonCategoryTree(treeRes.result);
+        const [zhRes, ruRes] = await Promise.all([
+          ozonApiPost(store, "/v1/description-category/tree", { language: "ZH_HANS" }),
+          ozonApiPost(store, "/v1/description-category/tree", { language: "RU" }).catch(() => ({ result: [] }))
+        ]);
+        if (Array.isArray(zhRes?.result) && zhRes.result.length > 0) {
+          const { roots, typeMap } = parseOzonCategoryTree(zhRes.result, ruRes?.result || []);
           if (roots.length > 0) {
             OZON_CATEGORY_TREE = roots;
             state.typeToCategoryMap = typeMap;
+            try {
+              localStorage.setItem("ozon_workbench_tree_roots", JSON.stringify(roots));
+            } catch (e) {}
           }
         }
       } catch (e) {
@@ -1763,7 +1889,7 @@
       // Run Cross-Category (/v3/product/import with new_description_category_id + attr:8229) + Direct 3-channel concurrently
       await Promise.all([
         runConcurrentBatches(catItems, 50, 4, async batch => {
-          await ozonApiPost(store, "/v3/product/import", {
+          const importRes = await ozonApiPost(store, "/v3/product/import", {
             items: batch.map(p => {
               const oldCatId = Number(p.originalSnapshot?.category_id || p.category_id);
               const newCatId = Number(p.category_id);
@@ -1804,6 +1930,18 @@
               if (p.barcodes && p.barcodes.length > 0) itemPayload.barcode = String(p.barcodes[0]);
               return itemPayload;
             })
+          });
+          const taskId = importRes?.result?.task_id || null;
+          const nowStr = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+          batch.forEach(p => {
+            p.catChangeResult = {
+              status: "PENDING",
+              taskId,
+              targetCatId: Number(p.category_id),
+              targetTypeId: Number(p.type_id),
+              message: `已提交至 /v3/product/import（任务 ${taskId || "-"}），目标类目 ${p.category_id} / 类型 ${p.type_id}，等待 OZON 校验...`,
+              checkedAt: nowStr
+            };
           });
           catSuccess += batch.length;
           tick(batch.length);
@@ -1859,7 +1997,95 @@
         })
       ]);
 
+      if (catItems.length > 0) {
+        await verifyCategoryChanges(store, catItems);
+      }
       return { attrSuccess, picSuccess, priceSuccess, catSuccess };
+    }
+
+    async function verifyCategoryChanges(store, items) {
+      if (!store || !items || items.length === 0) return;
+      await new Promise(r => setTimeout(r, 1500));
+      const taskMap = new Map();
+      for (const p of items) {
+        const tid = p.catChangeResult?.taskId;
+        if (tid) {
+          if (!taskMap.has(tid)) taskMap.set(tid, []);
+          taskMap.get(tid).push(p);
+        }
+      }
+      const importStatusByOffer = new Map();
+      await Promise.all(Array.from(taskMap.keys()).map(async taskId => {
+        try {
+          const res = await ozonApiPost(store, "/v1/product/import/info", { task_id: taskId });
+          for (const it of (res?.result?.items || [])) {
+            if (it.offer_id) importStatusByOffer.set(it.offer_id, it);
+          }
+        } catch (e) {}
+      }));
+
+      const liveInfoByOffer = new Map();
+      const offerIds = items.map(p => p.offer_id).filter(Boolean);
+      for (let i = 0; i < offerIds.length; i += 100) {
+        try {
+          const infoRes = await ozonApiPost(store, "/v3/product/info/list", { offer_id: offerIds.slice(i, i + 100) });
+          for (const it of (infoRes?.items || infoRes?.result?.items || [])) {
+            if (it.offer_id) liveInfoByOffer.set(it.offer_id, it);
+          }
+        } catch (e) {}
+      }
+
+      const nowStr = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      for (const p of items) {
+        const imp = importStatusByOffer.get(p.offer_id);
+        const live = liveInfoByOffer.get(p.offer_id);
+        const targetCat = Number(p.catChangeResult?.targetCatId || p.category_id);
+        const targetType = Number(p.catChangeResult?.targetTypeId || p.type_id);
+        const actualCat = live ? Number(live.description_category_id || 0) : null;
+        const actualType = live ? Number(live.type_id || 0) : null;
+
+        if (imp && (imp.status === "failed" || (Array.isArray(imp.errors) && imp.errors.length > 0))) {
+          const errText = (imp.errors || []).map(e => e.message || e.code).filter(Boolean).join("；") || "OZON 导入任务返回失败";
+          p.catChangeResult = {
+            ...p.catChangeResult,
+            status: "FAILED",
+            actualCatId: actualCat,
+            actualTypeId: actualType,
+            message: `目标 ${targetCat}/${targetType}，OZON 返回错误：${errText}`,
+            checkedAt: nowStr
+          };
+          addAuditLog(p.offer_id, "类目修改校验", "/v1/product/import/info", `${targetCat}/${targetType}`, "FAILED", errText);
+        } else if (actualCat === targetCat && actualType === targetType) {
+          p.catChangeResult = {
+            ...p.catChangeResult,
+            status: "SUCCESS",
+            actualCatId: actualCat,
+            actualTypeId: actualType,
+            message: `已生效！OZON 当前在线类目 ${actualCat} / 类型 ${actualType}`,
+            checkedAt: nowStr
+          };
+          addAuditLog(p.offer_id, "类目修改校验", "/v3/product/info/list", `${p.originalSnapshot?.category_id || "-"}/${p.originalSnapshot?.type_id || "-"}`, `成功: ${actualCat}/${actualType}`, "OZON 在线类目与类型已变更为目标值");
+        } else if (imp && imp.status === "imported") {
+          p.catChangeResult = {
+            ...p.catChangeResult,
+            status: "FAILED",
+            actualCatId: actualCat,
+            actualTypeId: actualType,
+            message: `任务已完成但在线类目仍为 ${actualCat || "-"}/${actualType || "-"}（未变更为目标 ${targetCat}/${targetType}，可能需卖家后台单卡切换）`,
+            checkedAt: nowStr
+          };
+          addAuditLog(p.offer_id, "类目修改校验", "/v3/product/info/list", `${targetCat}/${targetType}`, `未变更(${actualCat}/${actualType})`, "导入任务已结束但类目未改变");
+        } else {
+          p.catChangeResult = {
+            ...p.catChangeResult,
+            status: "PENDING",
+            actualCatId: actualCat,
+            actualTypeId: actualType,
+            message: `OZON 仍在处理任务 ${p.catChangeResult?.taskId || "-"}（当前在线 ${actualCat || "-"}/${actualType || "-"}），请稍后点击「复核类目修改结果」`,
+            checkedAt: nowStr
+          };
+        }
+      }
     }
 
     async function ozonApiPost(store, endpoint, payload) {
@@ -2018,6 +2244,224 @@
           if (state.activeStoreId === delBtn.dataset.delStore) state.activeStoreId = state.stores[0]?.id || "";
           saveStoresToStorage();
           renderStoreControls();
+        }
+      });
+
+      // Upload Official OZON Error Table (.xlsx/.xls/.csv) for Active Store
+      document.getElementById("btnUploadOfficialTable").addEventListener("click", () => {
+        if (!state.activeStoreId) {
+          showToast("请先选择或配置要处理报错表的店铺 API", "error");
+          return;
+        }
+        document.getElementById("officialErrorTableInput").click();
+      });
+
+      document.getElementById("officialErrorTableInput").addEventListener("change", async e => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        e.target.value = "";
+        const store = state.stores.find(s => s.id === state.activeStoreId);
+        if (!store) {
+          showToast("请先选择店铺 API", "error");
+          return;
+        }
+        if (!window.XLSX) {
+          showToast("Excel 解析库尚未加载完成，请稍后重试", "error");
+          return;
+        }
+        try {
+          showToast(`正在解析 ${store.storeName} 的官方报错表格 ${file.name}...`, "info");
+          const wb = XLSX.read(await file.arrayBuffer());
+          const skuErrMap = new Map();
+
+          for (const sheetName of wb.SheetNames.slice(0, 5)) {
+            const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: "" });
+            if (!rows || rows.length === 0) continue;
+
+            let hdrIdx = -1;
+            let colSku = -1, colErr = -1, colName = -1, colStock = -1;
+            for (let r = 0; r < Math.min(10, rows.length); r++) {
+              const row = rows[r].map(c => String(c || "").trim());
+              const skuIdx = row.findIndex(h => /^(货号|артикул|offer_id|offer id|sku|id товара)$/i.test(h) || /货号|артикул|offer_id/i.test(h));
+              if (skuIdx >= 0) {
+                hdrIdx = r;
+                colSku = skuIdx;
+                colErr = row.findIndex(h => /错误说明|错误信息|缺陷描述|ошибк|причина|error/i.test(h));
+                colName = row.findIndex(h => /商品名称|名称|назван|наименован|name/i.test(h));
+                colStock = row.findIndex(h => /库存|在我的仓库|остаток|stock/i.test(h));
+                break;
+              }
+            }
+            if (hdrIdx < 0 || colSku < 0) continue;
+
+            for (let r = hdrIdx + 1; r < rows.length; r++) {
+              const row = rows[r];
+              const offerId = String(row[colSku] || "").trim();
+              if (!offerId) continue;
+              const errMsg = colErr >= 0 ? String(row[colErr] || "").trim() : "";
+              const nameVal = colName >= 0 ? String(row[colName] || "").trim() : "";
+              const stockVal = colStock >= 0 ? (Number(row[colStock]) || 0) : 0;
+
+              if (!skuErrMap.has(offerId)) {
+                skuErrMap.set(offerId, { offerId, messages: new Set(), name: nameVal, stock: stockVal });
+              }
+              const entry = skuErrMap.get(offerId);
+              if (errMsg) entry.messages.add(errMsg);
+              if (nameVal && !entry.name) entry.name = nameVal;
+            }
+          }
+
+          if (skuErrMap.size === 0) {
+            showToast("未在表格中识别到「货号 / Артикул / offer_id」列，请检查文件是否为官方报错表", "error");
+            return;
+          }
+
+          const allOfferIds = Array.from(skuErrMap.keys());
+          const existingMap = new Map(state.products.map(p => [p.offer_id, p]));
+          const missingOfferIds = allOfferIds.filter(id => !existingMap.has(id));
+
+          const fetchedProducts = [];
+          if (missingOfferIds.length > 0 && store.clientId && store.apiKey) {
+            showToast(`表格识别到 ${allOfferIds.length} 个 SKU，正在为其中 ${missingOfferIds.length} 个补拉 OZON 线上详情...`, "info");
+            const treePromise = state.typeToCategoryMap.size < 100 ? fetchLiveCategoryTree(store) : Promise.resolve();
+            const chunks = [];
+            for (let i = 0; i < missingOfferIds.length; i += 100) {
+              chunks.push(missingOfferIds.slice(i, i + 100));
+            }
+            for (let cIdx = 0; cIdx < chunks.length; cIdx += 5) {
+              const group = chunks.slice(cIdx, cIdx + 5);
+              const groupResults = await Promise.all(group.map(async chunkOffers => {
+                return await Promise.all([
+                  ozonApiPost(store, "/v3/product/info/list", { offer_id: chunkOffers }).catch(() => ({ items: [] })),
+                  ozonApiPost(store, "/v4/product/info/attributes", { filter: { offer_id: chunkOffers }, limit: 100 }).catch(() => ({ result: [] })),
+                  ozonApiPost(store, "/v4/product/info/stocks", { filter: { offer_id: chunkOffers }, limit: 100 }).catch(() => ({ items: [] }))
+                ]);
+              }));
+              for (const [infoRes, attrRes, stockRes] of groupResults) {
+                const infoItems = infoRes?.items || infoRes?.result?.items || [];
+                const attrMap = new Map((attrRes?.result || []).map(a => [a.id, a]));
+                const stockMap = new Map();
+                for (const sItem of (stockRes?.items || stockRes?.result?.items || [])) {
+                  const total = (sItem.stocks || []).reduce((sum, st) => sum + Math.max(0, (st.present || 0) - (st.reserved || 0)), 0);
+                  stockMap.set(sItem.product_id, total);
+                }
+                for (const it of infoItems) {
+                  const cardAttr = attrMap.get(it.id) || {};
+                  const stockQty = stockMap.has(it.id) ? stockMap.get(it.id) : (it.stocks?.has_stock ? 1 : 0);
+                  const imgs = (it.images && it.images.length) ? it.images : (it.primary_image ? [it.primary_image] : []);
+                  const descAttr = (cardAttr.attributes || []).find(a => a.id === 4191);
+                  const descText = descAttr?.values?.[0]?.value || it.description || "";
+                  const entry = skuErrMap.get(it.offer_id);
+                  const tableErrs = entry ? Array.from(entry.messages).map(m => ({ code: "official_table_error", message: m })) : [];
+                  const combinedErrs = [...(it.errors || []), ...tableErrs];
+                  fetchedProducts.push({
+                    offer_id: it.offer_id,
+                    product_id: it.id,
+                    stock: stockQty,
+                    price: it.price || "0",
+                    old_price: it.old_price || "0",
+                    min_price: it.min_price || "",
+                    currency_code: it.currency_code || "RUB",
+                    vat: it.vat || "0",
+                    barcodes: it.barcodes || (it.barcode ? [it.barcode] : []),
+                    dimension_unit: cardAttr.dimension_unit || "mm",
+                    weight_unit: cardAttr.weight_unit || "g",
+                    name: it.name || entry?.name || it.offer_id,
+                    description: descText,
+                    errors: combinedErrs.length > 0 ? combinedErrs : [{ code: "official_table_error", message: "官方报错表待修正" }],
+                    category_id: cardAttr.description_category_id || it.description_category_id || 0,
+                    type_id: cardAttr.type_id || it.type_id || 0,
+                    type_name: `type_id:${cardAttr.type_id || it.type_id || "-"}`,
+                    images: imgs,
+                    attributes: cardAttr.attributes || [],
+                    dimensions: {
+                      length_mm: cardAttr.depth || 200,
+                      width_mm: cardAttr.width || 150,
+                      height_mm: cardAttr.height || 50,
+                      weight_g: cardAttr.weight || 500
+                    },
+                    fromOfficialTable: true
+                  });
+                }
+              }
+            }
+            await treePromise;
+          }
+
+          let matchedExisting = 0;
+          for (const [oid, entry] of skuErrMap.entries()) {
+            const p = existingMap.get(oid);
+            if (p) {
+              p.fromOfficialTable = true;
+              const existingMsgs = new Set((p.errors || []).map(x => String(x.message || "")));
+              for (const m of entry.messages) {
+                if (!existingMsgs.has(m)) {
+                  p.errors.unshift({ code: "official_table_error", message: m });
+                }
+              }
+              const parsed = parseErrorTargets(p.errors);
+              p.errorTargets = parsed.targets;
+              p.hasProhibited = parsed.hasProhibited;
+              p.matchCandidates = computeCategoryMatches(p);
+              if (p.status === "PENDING") generateCardProposal(p, "官方报错表匹配诊断");
+              matchedExisting++;
+            }
+          }
+
+          const fetchedMap = new Map(fetchedProducts.map(x => [x.offer_id, x]));
+          const newItems = [];
+          for (const [oid, entry] of skuErrMap.entries()) {
+            if (existingMap.has(oid)) continue;
+            const raw = fetchedMap.get(oid) || {
+              offer_id: oid,
+              stock: entry.stock || 0,
+              name: entry.name || oid,
+              description: "",
+              errors: Array.from(entry.messages).map(m => ({ code: "official_table_error", message: m })),
+              category_id: 0,
+              type_id: 0,
+              type_name: "待核对类型",
+              images: [],
+              attributes: [],
+              dimensions: { length_mm: 200, width_mm: 150, height_mm: 50, weight_g: 500 },
+              fromOfficialTable: true
+            };
+            const snapshot = deepClone(raw);
+            const parsed = parseErrorTargets(raw.errors);
+            const itemObj = {
+              ...deepClone(raw),
+              originalSnapshot: snapshot,
+              errorTargets: parsed.targets,
+              hasProhibited: parsed.hasProhibited,
+              status: parsed.hasProhibited ? "BLOCKED" : "PENDING",
+              fixSummary: parsed.hasProhibited ? "含禁售报错，建议归档/删除" : "",
+              matchCandidates: computeCategoryMatches(raw),
+              groupIndex: state.products.length + newItems.length,
+              fromOfficialTable: true
+            };
+            if (!itemObj.hasProhibited) generateCardProposal(itemObj, "官方报错表自动诊断");
+            newItems.push(itemObj);
+          }
+
+          if (newItems.length > 0) {
+            state.products = [...newItems, ...state.products];
+            ensureCategoryAttrsLoaded(store, newItems).then(() => {
+              if (state.activeStoreId === store.id) {
+                renderDetailPanel();
+                saveWorkspaceToStorage();
+              }
+            }).catch(() => {});
+          }
+
+          state.filterCategory = "OFFICIAL_TABLE";
+          const firstTableItem = state.products.find(x => x.fromOfficialTable);
+          if (firstTableItem) state.selectedOfferId = firstTableItem.offer_id;
+          state.lastSyncTime = `${store.storeName} 报错表 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+          updateSyncBadge("synced", `已导入报错表 · ${allOfferIds.length} 个SKU`);
+          renderAll();
+          showToast(`已针对 ${store.storeName} 导入报错表 ${allOfferIds.length} 个 SKU（匹配现有 ${matchedExisting} 条，线上补拉 ${fetchedProducts.length} 条），已自动生成修改方案`, "success");
+        } catch (err) {
+          showToast(`解析官方报错表失败：${err.message}`, "error");
         }
       });
 
@@ -2504,6 +2948,24 @@
         }
         if (e.target.closest("#btnOpenTreeForCard")) {
           document.getElementById("btnSyncTree").click();
+          return;
+        }
+        if (e.target.closest("#btnVerifyCategoryChange")) {
+          const store = state.stores.find(s => s.id === state.activeStoreId);
+          if (!store) {
+            showToast("请先配置店铺 API", "error");
+            return;
+          }
+          showToast(`正在向 OZON 复核 ${p.offer_id} 的类目修改结果...`, "info");
+          await verifyCategoryChanges(store, [p]);
+          renderAll();
+          if (p.catChangeResult?.status === "SUCCESS") {
+            showToast(`类目修改成功：${p.offer_id} 已变更为 ${p.catChangeResult.actualCatId}/${p.catChangeResult.actualTypeId}`, "success");
+          } else if (p.catChangeResult?.status === "FAILED") {
+            showToast(`类目修改失败：${p.catChangeResult.message}`, "error");
+          } else {
+            showToast(p.catChangeResult?.message || "仍在处理中，请稍后再试", "info");
+          }
           return;
         }
         if (e.target.closest("#btnPushSingleCard")) {
