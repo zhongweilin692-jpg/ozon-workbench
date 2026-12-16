@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.12 · 2026-12-15 22:02</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.16 · 2026-12-15 22:22</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -467,6 +467,10 @@
         localStorage.setItem("ozon_workbench_products", JSON.stringify(state.products));
         localStorage.setItem("ozon_workbench_logs", JSON.stringify(state.auditLogs.slice(0, 500)));
         localStorage.setItem("ozon_workbench_sync_time", state.lastSyncTime || "未同步");
+        localStorage.setItem("ozon_workbench_attr_cache", JSON.stringify(state.categoryAttrCache));
+        if (state.typeToCategoryMap.size > 0) {
+          localStorage.setItem("ozon_workbench_type_map", JSON.stringify(Array.from(state.typeToCategoryMap.entries())));
+        }
       } catch (e) {
         // Ignore quota exceeded
       }
@@ -486,6 +490,10 @@
           state.selectedOfferId = state.products[0]?.offer_id || null;
         }
         if (logs) state.auditLogs = JSON.parse(logs) || [];
+        const attrCache = localStorage.getItem("ozon_workbench_attr_cache");
+        if (attrCache) state.categoryAttrCache = JSON.parse(attrCache) || {};
+        const typeMapRaw = localStorage.getItem("ozon_workbench_type_map");
+        if (typeMapRaw) state.typeToCategoryMap = new Map(JSON.parse(typeMapRaw) || []);
         if (syncTime && syncTime !== "未同步") {
           state.lastSyncTime = syncTime;
           const badge = document.getElementById("syncBadge");
@@ -544,8 +552,11 @@
 
     function computeCategoryMatches(product) {
       const text = `${product.name || ""} ${product.description || ""}`.toLowerCase();
-      const leaves = getAllCategoryLeaves();
-      const scored = leaves.map(leaf => {
+      const allLeaves = getAllCategoryLeaves();
+      // OZON rule: existing cards can only switch to type_ids under their current 二级类目 (description_category_id)
+      const sameCatLeaves = product.category_id ? allLeaves.filter(l => Number(l.description_category_id) === Number(product.category_id)) : [];
+      const pool = sameCatLeaves.length > 0 ? sameCatLeaves : allLeaves;
+      const scored = pool.map(leaf => {
         let hits = 0;
         const matchedKeywords = [];
         for (const kw of leaf.keywords) {
@@ -555,10 +566,13 @@
           }
         }
         let score = hits > 0 ? Math.min(98, 60 + hits * 12) : 25;
-        return { ...leaf, score, matchedKeywords };
+        if (sameCatLeaves.length > 0 && Number(leaf.type_id) !== Number(product.type_id)) {
+          score += 5;
+        }
+        return { ...leaf, score, matchedKeywords, sameCategory: sameCatLeaves.length > 0 };
       });
       scored.sort((a, b) => b.score - a.score);
-      return scored.slice(0, 5);
+      return scored.slice(0, 8);
     }
 
     function initProducts(rawList) {
@@ -638,11 +652,44 @@
         qtyAttr = { id: qtySchema.id, name: qtySchema.name, values: [] };
         p.attributes.push(qtyAttr);
       }
+      // Helper: rotate image order & lightly differentiate description for duplicate-flagged items
+      function applyImageAndDescDiff() {
+        if (Array.isArray(p.images) && p.images.length > 1) {
+          const origImgs = [...p.images];
+          const tailNum = computeTailDiffNumber(p.offer_id);
+          const shift = (tailNum % (p.images.length - 1)) + 1;
+          const rotated = [];
+          for (let idx = 0; idx < origImgs.length; idx++) {
+            rotated.push(origImgs[(idx + shift) % origImgs.length]);
+          }
+          p.images = rotated;
+          addAuditLog(p.offer_id, actor, "报重图片轮换", "images[]", `首图:${origImgs[0]}`, `首图:${rotated[0]}`, `按尾数轮换图片顺位（偏移 ${shift} 位），降低图像查重风险`);
+          changedParts.push("图片顺位");
+        }
+        const diffTag = `Вариант исполнения: серия ${diffNum}.`;
+        const oldDesc = p.description || "";
+        if (!oldDesc.includes(`серия ${diffNum}`)) {
+          const baseDesc = oldDesc.replace(/\s*Вариант исполнения: серия \d+\./g, "").trim();
+          const newDesc = baseDesc ? `${baseDesc} ${diffTag}` : `${String(p.name || p.offer_id).replace(/[\u4e00-\u9fff]+/g, "").trim()}. ${diffTag}`;
+          p.description = newDesc;
+          let descAttr = p.attributes.find(a => a.id === 4191 || /аннотац|описан|简介/i.test(a.name || ""));
+          if (!descAttr) {
+            descAttr = { id: 4191, name: "简介 (Аннотация)", values: [{ value: newDesc }] };
+            p.attributes.push(descAttr);
+          } else {
+            descAttr.values = [{ value: newDesc }];
+          }
+          addAuditLog(p.offer_id, actor, "报重简介差异化", "attr:4191(简介)", oldDesc.slice(0, 50) || "(空)", newDesc.slice(-50), "补充合规俄文系列差异说明，降低文本查重风险");
+          changedParts.push("简介微调");
+        }
+      }
+
       if (qtyAttr) {
         const oldQ = (qtyAttr.values || []).map(v => v.value).join(", ");
         qtyAttr.values = [{ value: String(diffNum) }];
         addAuditLog(p.offer_id, actor, "数量变体去重", `attr:${qtyAttr.id}(${qtyAttr.name || '数量, 件'})`, oldQ || "(空)", String(diffNum), qtyReason);
         changedParts.push(`数量,件=${diffNum}`);
+        applyImageAndDescDiff();
         return changedParts;
       }
 
@@ -662,6 +709,7 @@
           changedParts.push(`型号=${newM}`);
         }
       }
+      applyImageAndDescDiff();
       return changedParts;
     }
 
@@ -708,8 +756,8 @@
         }
       }
 
-      // 2. Image reorder if duplicate merge or image error
-      if ((p.errorTargets.includes("DUPLICATE_MERGE") || p.errorTargets.includes("IMAGES")) && p.images.length > 1) {
+      // 2. Image reorder if image error (DUPLICATE_MERGE handles image rotation in applyDuplicateVariantRule)
+      if (p.errorTargets.includes("IMAGES") && !p.errorTargets.includes("DUPLICATE_MERGE") && p.images.length > 1) {
         const origImgs = [...p.images];
         const first = p.images.shift();
         p.images.push(first);
@@ -1000,21 +1048,25 @@
               </div>
             </div>
 
-            <!-- 3. Category & Type + Live Schema Attributes -->
+            <!-- 3. Category & Type + Cross-Category Single Card Selector -->
             <div class="border border-slate-200 rounded-xl p-3 space-y-2">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-slate-800">类目与类型 (category: ${p.category_id} / type: ${p.type_id})</span>
+                <span class="text-xs font-semibold text-slate-800">类目与类型 (category: ${p.category_id} / type: ${p.type_id}) ${p.manualCategoryOverride ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px]">已单卡跨类目指定</span>' : ''}</span>
                 <button id="btnLoadCategoryAttrs" class="text-[11px] font-semibold text-blue-600 hover:underline">拉取类目属性要求</button>
               </div>
               <div class="text-[11px] text-slate-600">当前类型：<span class="font-medium text-slate-900">${p.type_name}</span></div>
               <select id="manualCategorySelect" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
-                <option value="">-- 从官方类目树匹配 Top 5 中切换 --</option>
+                <option value="">-- 当前二级类目下可选类型 --</option>
                 ${p.matchCandidates.map(c => `
                   <option value="${c.type_id}" ${c.type_id === p.type_id ? 'selected' : ''}>
                     [${c.score}%] ${c.type_name_zh} (${c.type_name_ru}) — type_id:${c.type_id}
                   </option>
                 `).join("")}
               </select>
+              <div class="flex items-center gap-2 pt-1">
+                <button id="btnOpenTreeForCard" type="button" class="px-2.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 text-blue-700 text-[11px] font-semibold hover:bg-blue-100">从全类目树跨二级类目选择...</button>
+                <button id="btnPushSingleCard" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">单卡直接提交审核</button>
+              </div>
               ${schemaAttrs.length > 0 ? `
                 <div class="text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg">
                   该类目官方必填属性：${schemaAttrs.filter(a => a.is_required).map(a => `${a.name}(${a.id})`).join("、") || "无额外必填"}
@@ -1460,17 +1512,20 @@
           if (!state.categoryAttrCache[k]) pairs.set(k, { cid: p.category_id, tid: p.type_id });
         }
       }
-      for (const [k, pair] of pairs.entries()) {
-        try {
-          const res = await ozonApiPost(store, "/v1/description-category/attribute", {
-            description_category_id: pair.cid,
-            type_id: pair.tid,
-            language: "ZH_HANS"
-          });
-          state.categoryAttrCache[k] = res?.result || [];
-        } catch (e) {
-          state.categoryAttrCache[k] = [];
-        }
+      const pairList = Array.from(pairs.entries());
+      for (let i = 0; i < pairList.length; i += 6) {
+        await Promise.all(pairList.slice(i, i + 6).map(async ([k, pair]) => {
+          try {
+            const res = await ozonApiPost(store, "/v1/description-category/attribute", {
+              description_category_id: pair.cid,
+              type_id: pair.tid,
+              language: "ZH_HANS"
+            });
+            state.categoryAttrCache[k] = res?.result || [];
+          } catch (e) {
+            state.categoryAttrCache[k] = [];
+          }
+        }));
       }
       // Enrich p.attributes with real attribute names from schema
       for (const p of products) {
@@ -1627,7 +1682,7 @@
           "            self.wfile.write(data)",
           "if __name__ == '__main__':",
           "    print('OZON CORS Proxy running at http://127.0.0.1:18080 ...')",
-          "    http.server.HTTPServer(('127.0.0.1', 18080), OzonProxy).serve_forever()"
+          "    http.server.ThreadingHTTPServer(('127.0.0.1', 18080), OzonProxy).serve_forever()"
         ].join("\n");
         const blob = new Blob([pyCode], { type: "text/x-python;charset=utf-8" });
         const url = URL.createObjectURL(blob);
@@ -1720,8 +1775,8 @@
         showToast(`正在分页拉取 ${store.storeName} 的在线错误商品与库存...`, "info");
 
         try {
-          // 0. Always sync live official category tree first so category_id <-> type_id mapping is 100% accurate
-          await fetchLiveCategoryTree(store);
+          // 0. Start live category tree fetch in parallel (don't block if already cached!)
+          const treePromise = state.typeToCategoryMap.size < 100 ? fetchLiveCategoryTree(store) : Promise.resolve();
 
           // 1. Paginate /v3/product/list
           let allListItems = [];
@@ -1739,24 +1794,35 @@
           }
 
           if (allListItems.length === 0) {
+            await treePromise;
             initProducts([]);
             renderAll();
             showToast(`店铺 ${store.storeName} 当前无「错误」状态商品`, "info");
             return;
           }
 
-          // 2. Fetch /v3/product/info/list + /v4/product/info/attributes + /v4/product/info/stocks in chunks of 100
+          // 2. Fetch chunks of 100 concurrently (3 chunks at a time)
           const erroredProducts = [];
+          const chunks = [];
           for (let i = 0; i < allListItems.length; i += 100) {
-            state.progress.syncPct = Math.round(((i + Math.min(100, allListItems.length - i)) / allListItems.length) * 100);
-            state.progress.syncLabel = `拉取卡片 ${Math.min(i + 100, allListItems.length)} / ${allListItems.length}`;
-            renderProgress();
-            const chunkIds = allListItems.slice(i, i + 100).map(x => x.product_id);
-            const [infoRes, attrRes, stockRes] = await Promise.all([
-              ozonApiPost(store, "/v3/product/info/list", { product_id: chunkIds }),
-              ozonApiPost(store, "/v4/product/info/attributes", { filter: { product_id: chunkIds }, limit: 100 }).catch(() => ({ result: [] })),
-              ozonApiPost(store, "/v4/product/info/stocks", { filter: { product_id: chunkIds }, limit: 100 }).catch(() => ({ items: [] }))
-            ]);
+            chunks.push(allListItems.slice(i, i + 100).map(x => x.product_id));
+          }
+          let doneItems = 0;
+          for (let cIdx = 0; cIdx < chunks.length; cIdx += 3) {
+            const group = chunks.slice(cIdx, cIdx + 3);
+            const groupResults = await Promise.all(group.map(async chunkIds => {
+              const resTuple = await Promise.all([
+                ozonApiPost(store, "/v3/product/info/list", { product_id: chunkIds }),
+                ozonApiPost(store, "/v4/product/info/attributes", { filter: { product_id: chunkIds }, limit: 100 }).catch(() => ({ result: [] })),
+                ozonApiPost(store, "/v4/product/info/stocks", { filter: { product_id: chunkIds }, limit: 100 }).catch(() => ({ items: [] }))
+              ]);
+              doneItems += chunkIds.length;
+              state.progress.syncPct = Math.round((doneItems / allListItems.length) * 100);
+              state.progress.syncLabel = `极速并发拉取 ${doneItems} / ${allListItems.length}`;
+              renderProgress();
+              return resTuple;
+            }));
+            for (const [infoRes, attrRes, stockRes] of groupResults) {
 
             const infoItems = infoRes?.items || infoRes?.result?.items || [];
             const attrMap = new Map((attrRes?.result || []).map(a => [a.id, a]));
@@ -1792,9 +1858,9 @@
                 name: it.name || it.offer_id,
                 description: descText,
                 errors: errs.length > 0 ? errs : [{ code: "validation_failed", message: it.statuses?.status_description || "商品卡片存在待修正错误" }],
-                category_id: it.description_category_id || cardAttr.description_category_id || 0,
-                type_id: it.type_id || cardAttr.type_id || 0,
-                type_name: `type_id:${it.type_id || cardAttr.type_id || "-"}`,
+                category_id: cardAttr.description_category_id || it.description_category_id || 0,
+                type_id: cardAttr.type_id || it.type_id || 0,
+                type_name: `type_id:${cardAttr.type_id || it.type_id || "-"}`,
                 images: imgs,
                 attributes: cardAttr.attributes || [],
                 dimensions: {
@@ -1805,9 +1871,10 @@
                 }
               });
             }
+            }
           }
 
-          await ensureCategoryAttrsLoaded(store, erroredProducts);
+          await Promise.all([treePromise, ensureCategoryAttrsLoaded(store, erroredProducts)]);
           initProducts(erroredProducts);
           state.lastSyncTime = `${store.storeName} ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
           const badge = document.getElementById("syncBadge");
@@ -1848,6 +1915,7 @@
         p.category_id = cid;
         p.type_id = tid;
         p.type_name = tname;
+        p.manualCategoryOverride = true;
         if (p.status === "PENDING") p.status = "PROPOSED";
         document.getElementById("treeModal").classList.add("hidden");
         renderAll();
@@ -2053,9 +2121,14 @@
             await fetchLiveCategoryTree(store);
           }
           for (const p of confirmed) {
+            const origCat = Number(p.originalSnapshot?.category_id || 0);
             const exactCatId = state.typeToCategoryMap.get(Number(p.type_id));
-            if (exactCatId && exactCatId !== Number(p.category_id)) {
-              addAuditLog(p.offer_id, "类目校验校准", "description_category_id", p.category_id, exactCatId, `按官方类目树自动匹配 type_id:${p.type_id} 所属的末级类别`);
+            if (!p.manualCategoryOverride && origCat > 0 && exactCatId && exactCatId !== origCat) {
+              // Restore original valid (category_id, type_id) if a cross-category type was picked, since OZON forbids changing 二级类目 via batch import
+              p.category_id = origCat;
+              p.type_id = Number(p.originalSnapshot.type_id || p.type_id);
+              addAuditLog(p.offer_id, "类目保护回退", "category/type", `type:${p.type_id}`, `保持原二级类目 ${origCat}`, "OZON 不支持批量跨二级类目修改，已自动保持原类目防止报错");
+            } else if (!origCat && exactCatId && exactCatId !== Number(p.category_id)) {
               p.category_id = exactCatId;
             }
           }
@@ -2193,6 +2266,49 @@
           renderAll();
           return;
         }
+        if (e.target.closest("#btnOpenTreeForCard")) {
+          document.getElementById("btnSyncTree").click();
+          return;
+        }
+        if (e.target.closest("#btnPushSingleCard")) {
+          const store = state.stores.find(s => s.id === state.activeStoreId);
+          if (!store) {
+            showToast("请先配置店铺 API", "error");
+            return;
+          }
+          try {
+            const exactCatId = state.typeToCategoryMap.get(Number(p.type_id));
+            if (exactCatId) p.category_id = exactCatId;
+            const payloadItem = {
+              offer_id: p.offer_id,
+              name: p.name,
+              description_category_id: p.category_id,
+              type_id: p.type_id,
+              price: String(Number(p.price) > 0 ? p.price : (Number(p.old_price) > 0 ? p.old_price : "100")),
+              currency_code: p.currency_code || "RUB",
+              vat: p.vat || "0",
+              images: p.images,
+              attributes: p.attributes,
+              depth: p.dimensions.length_mm,
+              width: p.dimensions.width_mm,
+              height: p.dimensions.height_mm,
+              weight: p.dimensions.weight_g,
+              dimension_unit: p.dimension_unit || "mm",
+              weight_unit: p.weight_unit || "g"
+            };
+            if (Number(p.old_price) > 0) payloadItem.old_price = String(p.old_price);
+            if (p.barcodes && p.barcodes.length > 0) payloadItem.barcode = String(p.barcodes[0]);
+            const res = await ozonApiPost(store, "/v3/product/import", { items: [payloadItem] });
+            const taskId = res?.result?.task_id || "OK";
+            p.status = "PUSHED";
+            addAuditLog(p.offer_id, "单卡提交审核", "POST /v3/product/import", "单卡修改", `PUSHED (${taskId})`, `单卡提交至 ${store.storeName} (cat:${p.category_id}/type:${p.type_id})`);
+            renderAll();
+            showToast(`已将 ${p.offer_id} 单卡提交审核（task_id: ${taskId}）`, "success");
+          } catch (err) {
+            showToast(`单卡提交失败：${err.message}`, "error");
+          }
+          return;
+        }
         if (e.target.closest("#btnLoadCategoryAttrs")) {
           const store = state.stores.find(s => s.id === state.activeStoreId);
           if (!store) {
@@ -2231,6 +2347,7 @@
             p.category_id = cand.description_category_id;
             p.type_id = cand.type_id;
             p.type_name = `${cand.type_name_ru} (${cand.type_name_zh})`;
+            p.manualCategoryOverride = true;
             renderAll();
           }
         } else if (e.target.classList.contains("card-attr-input")) {
