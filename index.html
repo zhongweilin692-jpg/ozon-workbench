@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.21 · 2026-12-15 23:14</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.22 · 2026-12-15 23:35</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -687,8 +687,27 @@
       return a && a.values && a.values[0] ? String(a.values[0].value || "").trim() : "";
     }
 
+    function detectDuplicateScope(p) {
+      const curStore = state.stores.find(s => s.id === state.activeStoreId);
+      const curClientId = String(curStore?.clientId || "").trim();
+      const mentionedIds = new Set();
+      for (const e of (p.errors || [])) {
+        const msg = String(e.message || "");
+        const matches = msg.matchAll(/-\s*(\d{5,10})/g);
+        for (const m of matches) mentionedIds.add(m[1]);
+      }
+      const otherIds = Array.from(mentionedIds).filter(id => id !== curClientId);
+      return {
+        curClientId,
+        isCrossStore: otherIds.length > 0,
+        isSameStore: mentionedIds.has(curClientId),
+        otherIds
+      };
+    }
+
     function applyDuplicateVariantRule(p, actor = "去重变体引擎") {
       if (!Array.isArray(p.attributes)) p.attributes = [];
+      const dupScope = detectDuplicateScope(p);
       const myModel = getAttrText(p, /название модели|型号名称/i, 9048);
       const myUnitQty = getAttrText(p, /统一计量单位|единиц[а-я]*\s*измерен|единиц\s*в\s*одном\s*товаре/i);
 
@@ -700,15 +719,25 @@
         if (!conflict) useUnitQty = true;
       }
 
-      const diffNum = useUnitQty ? myUnitQty : computeTailDiffNumber(p.offer_id);
+      const rawTailNum = computeTailDiffNumber(p.offer_id);
+      const storeSuffix = dupScope.curClientId ? dupScope.curClientId.slice(-2) : "01";
+      const storeOffset = Number(storeSuffix) || 17;
+      // Cross-store collision avoidance: shift numeric value using store suffix when cross-store duplicate detected
+      const diffNum = useUnitQty
+        ? myUnitQty
+        : (dupScope.isCrossStore ? (100 + ((rawTailNum - 100 + storeOffset * 7) % 850)) : rawTailNum);
+      const uniqueTag = dupScope.isCrossStore ? `${diffNum}-${storeSuffix}` : `${diffNum}`;
       const qtyReason = useUnitQty
         ? `同型号下「统一计量单位中的商品数量」唯一 (${myUnitQty})，优先采用该数量作为变体`
-        : `保留原型号名称与单件重量，按「100+货号@前尾数」填写变体数量 (${diffNum})`;
+        : (dupScope.isCrossStore
+            ? `检测到跨店重复 (${dupScope.otherIds.join(",")})，叠加店铺特征码防撞 (${diffNum})`
+            : `保留原型号名称与单件重量，按「100+货号@前尾数」填写变体数量 (${diffNum})`);
+
       const beforeAt = String(p.offer_id || "").split("@")[0];
       const schema = state.categoryAttrCache[`${p.category_id}_${p.type_id}`] || [];
       const changedParts = [];
 
-      // 1. Priority: Quantity VARIANT attribute (e.g. "数量, 件" / "数量，件" / "Количество, шт"), NEVER "原厂包装数量" or "单件重量"!
+      // 1. Priority: Quantity VARIANT attribute (e.g. "数量, 件" / "Количество, шт"), NEVER "原厂包装数量" or "单件重量"!
       const isExcluded = name => /原厂|заводск|упаковок|重量|вес|颜色|цвет|размер|尺寸/i.test(name || "");
       const isQtyName = name => !isExcluded(name) && (/^数量([,，\s(（]|$)|количество(,?\s*шт|\s*в\s*упаковке|$)/i.test((name || "").trim()));
       const qtySchema = schema.find(a => a.is_aspect && isQtyName(a.name)) || schema.find(a => isQtyName(a.name));
@@ -717,24 +746,27 @@
         qtyAttr = { id: qtySchema.id, name: qtySchema.name, values: [] };
         p.attributes.push(qtyAttr);
       }
-      // Helper: rotate image order & lightly differentiate description for duplicate-flagged items
+
+      // Helper: PRESERVE images[0] (main image accuracy!) and only reorder secondary images + differentiate description
       function applyImageAndDescDiff() {
-        if (Array.isArray(p.images) && p.images.length > 1) {
+        if (Array.isArray(p.images) && p.images.length > 2) {
           const origImgs = [...p.images];
-          const tailNum = computeTailDiffNumber(p.offer_id);
-          const shift = (tailNum % (p.images.length - 1)) + 1;
-          const rotated = [];
-          for (let idx = 0; idx < origImgs.length; idx++) {
-            rotated.push(origImgs[(idx + shift) % origImgs.length]);
+          const mainImg = origImgs[0];
+          const secImgs = origImgs.slice(1);
+          const shift = (rawTailNum % secImgs.length) || 1;
+          const rotatedSec = [];
+          for (let idx = 0; idx < secImgs.length; idx++) {
+            rotatedSec.push(secImgs[(idx + shift) % secImgs.length]);
           }
-          p.images = rotated;
-          addAuditLog(p.offer_id, actor, "报重图片轮换", "images[]", `首图:${origImgs[0]}`, `首图:${rotated[0]}`, `按尾数轮换图片顺位（偏移 ${shift} 位），降低图像查重风险`);
-          changedParts.push("图片顺位");
+          // Keep main image fixed at [0] so product photo stays 100% accurate; vary secondary gallery order
+          p.images = [mainImg, ...rotatedSec];
+          addAuditLog(p.offer_id, actor, "报重附图重排(保主图)", "images[1..N]", `附图数:${secImgs.length}`, `首图不变,附图偏移${shift}位`, "保留原主图确保图文一致，仅重排附图顺位降低图库查重");
+          changedParts.push("保主图重排附图");
         }
-        const diffTag = `Вариант исполнения: серия ${diffNum}.`;
+        const diffTag = `Вариант исполнения: серия ${uniqueTag}.`;
         const oldDesc = p.description || "";
-        if (!oldDesc.includes(`серия ${diffNum}`)) {
-          const baseDesc = oldDesc.replace(/\s*Вариант исполнения: серия \d+\./g, "").trim();
+        if (!oldDesc.includes(`серия ${uniqueTag}`)) {
+          const baseDesc = oldDesc.replace(/\s*Вариант исполнения: серия [\d-]+\./g, "").trim();
           const newDesc = baseDesc ? `${baseDesc} ${diffTag}` : `${String(p.name || p.offer_id).replace(/[\u4e00-\u9fff]+/g, "").trim()}. ${diffTag}`;
           p.description = newDesc;
           let descAttr = p.attributes.find(a => a.id === 4191 || /аннотац|описан|简介/i.test(a.name || ""));
@@ -749,31 +781,41 @@
         }
       }
 
+      function ensureModelDifferentiated(suffixStr) {
+        let modelAttr = p.attributes.find(a => a.id === 9048 || /название модели|модель|型号名称/i.test(a.name || ""));
+        if (!modelAttr) {
+          const val = `${beforeAt}-${suffixStr}`;
+          modelAttr = { id: 9048, name: "型号名称 (Название модели)", values: [{ value: val }] };
+          p.attributes.push(modelAttr);
+          addAuditLog(p.offer_id, actor, "型号名称去重", "attr:9048(型号名称)", "(空)", val, "补充独立型号编码防止 SPU 撞车");
+          changedParts.push(`型号=${val}`);
+        } else {
+          const oldM = (modelAttr.values || []).map(v => v.value).join(", ");
+          const cleanBase = oldM.replace(/-[\d-]+$/, "");
+          const newM = oldM.includes(String(suffixStr)) ? oldM : (cleanBase ? `${cleanBase}-${suffixStr}` : `${beforeAt}-${suffixStr}`);
+          if (newM !== oldM) {
+            modelAttr.values = [{ value: newM }];
+            addAuditLog(p.offer_id, actor, "型号名称去重", `attr:${modelAttr.id}(型号名称)`, oldM || "(空)", newM, "微调型号名称防止 SPU 撞车");
+            changedParts.push(`型号=${newM}`);
+          }
+        }
+      }
+
       if (qtyAttr) {
         const oldQ = (qtyAttr.values || []).map(v => v.value).join(", ");
         qtyAttr.values = [{ value: String(diffNum) }];
         addAuditLog(p.offer_id, actor, "数量变体去重", `attr:${qtyAttr.id}(${qtyAttr.name || '数量, 件'})`, oldQ || "(空)", String(diffNum), qtyReason);
         changedParts.push(`数量,件=${diffNum}`);
+        // If cross-store duplicate OR qty already matched diffNum before (still failing), also differentiate 型号名称
+        if (dupScope.isCrossStore || oldQ === String(diffNum)) {
+          ensureModelDifferentiated(uniqueTag);
+        }
         applyImageAndDescDiff();
         return changedParts;
       }
 
-      // 3. Last resort when category has no variable variant attributes: differentiate 型号名称
-      let modelAttr = p.attributes.find(a => a.id === 9048 || /название модели|модель|型号名称/i.test(a.name || ""));
-      if (!modelAttr) {
-        modelAttr = { id: 9048, name: "型号名称 (Название модели)", values: [{ value: `${beforeAt}-${diffNum}` }] };
-        p.attributes.push(modelAttr);
-        addAuditLog(p.offer_id, actor, "型号名称去重", "attr:9048(型号名称)", "(空)", `${beforeAt}-${diffNum}`, "当前类目无可用变体，调整型号名称去重");
-        changedParts.push(`型号=${beforeAt}-${diffNum}`);
-      } else {
-        const oldM = (modelAttr.values || []).map(v => v.value).join(", ");
-        const newM = oldM.includes(String(diffNum)) ? oldM : (oldM ? `${oldM}-${diffNum}` : `${beforeAt}-${diffNum}`);
-        if (newM !== oldM) {
-          modelAttr.values = [{ value: newM }];
-          addAuditLog(p.offer_id, actor, "型号名称去重", `attr:${modelAttr.id}(型号名称)`, oldM || "(空)", newM, "当前类目无可用变体，调整型号名称去重");
-          changedParts.push(`型号=${newM}`);
-        }
-      }
+      // Fallback when category has no quantity variant attribute: differentiate 型号名称
+      ensureModelDifferentiated(uniqueTag);
       applyImageAndDescDiff();
       return changedParts;
     }
