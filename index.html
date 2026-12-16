@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.36 · 2026-12-16 02:55</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.37 · 2026-12-16 02:58</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -2547,16 +2547,29 @@
           const chunks = [];
           for (let i = 0; i < offerIds.length; i += 100) chunks.push(offerIds.slice(i, i + 100));
           let doneRefresh = 0;
+          let failedChunks = 0;
+          let lastChunkErr = "";
           state.progress.syncPct = 5;
           state.progress.syncLabel = `极速刷新中 0 / ${offerIds.length}`;
           renderProgress();
 
-          await runConcurrentPool(chunks, 6, async chunkOffers => {
-            const [infoRes, attrRes, stockRes] = await Promise.all([
-              ozonApiPost(store, "/v3/product/info/list", { offer_id: chunkOffers }, { timeoutMs: 20000 }),
-              ozonApiPost(store, "/v4/product/info/attributes", { filter: { offer_id: chunkOffers }, limit: 100 }, { timeoutMs: 20000 }).catch(() => ({ result: [] })),
-              ozonApiPost(store, "/v4/product/info/stocks", { filter: { offer_id: chunkOffers }, limit: 100 }, { timeoutMs: 20000 }).catch(() => ({ items: [] }))
-            ]);
+          await runConcurrentPool(chunks, 2, async chunkOffers => {
+            let infoRes, attrRes, stockRes;
+            try {
+              [infoRes, attrRes, stockRes] = await Promise.all([
+                ozonApiPost(store, "/v3/product/info/list", { offer_id: chunkOffers }, { timeoutMs: 25000, retries: 2 }),
+                ozonApiPost(store, "/v4/product/info/attributes", { filter: { offer_id: chunkOffers }, limit: 100 }, { timeoutMs: 25000, retries: 2 }).catch(() => ({ result: [] })),
+                ozonApiPost(store, "/v4/product/info/stocks", { filter: { offer_id: chunkOffers }, limit: 100 }, { timeoutMs: 25000, retries: 2 }).catch(() => ({ items: [] }))
+              ]);
+            } catch (chunkErr) {
+              failedChunks++;
+              lastChunkErr = chunkErr?.message || "请求失败";
+              doneRefresh += chunkOffers.length;
+              state.progress.syncPct = Math.min(98, Math.round((doneRefresh / offerIds.length) * 100));
+              state.progress.syncLabel = `极速刷新中 ${Math.min(doneRefresh, offerIds.length)} / ${offerIds.length}`;
+              renderProgress();
+              return;
+            }
             const infoItems = infoRes?.items || infoRes?.result?.items || [];
             const attrMap = new Map((attrRes?.result || []).map(a => [a.id, a]));
             const stockMap = new Map();
@@ -2604,6 +2617,9 @@
             renderProgress();
           });
 
+          if (failedChunks === chunks.length) {
+            throw new Error(`无法连接本地代理 (${store.gateway || "http://127.0.0.1:18080"})：${lastChunkErr}，请确认 ozon_proxy.py 正在运行`);
+          }
           let stillErr = 0;
           let cleared = 0;
           const updatedList = state.products.map((oldP, idx) => {
@@ -2760,7 +2776,7 @@
             state.progress.syncLabel = `补拉报错表详情 0 / ${missingOfferIds.length}`;
             renderProgress();
 
-            await runConcurrentPool(chunks, 6, async chunkOffers => {
+            await runConcurrentPool(chunks, 2, async chunkOffers => {
               const [infoRes, attrRes, stockRes] = await Promise.all([
                 ozonApiPost(store, "/v3/product/info/list", { offer_id: chunkOffers }, { timeoutMs: 20000 }).catch(() => ({ items: [] })),
                 ozonApiPost(store, "/v4/product/info/attributes", { filter: { offer_id: chunkOffers }, limit: 100 }, { timeoutMs: 20000 }).catch(() => ({ result: [] })),
