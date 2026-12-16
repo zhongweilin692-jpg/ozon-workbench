@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.33 · 2026-12-16 02:30</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.34 · 2026-12-16 02:38</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -2608,7 +2608,24 @@
           const wb = XLSX.read(await file.arrayBuffer());
           const skuErrMap = new Map();
 
-          for (const sheetName of wb.SheetNames.slice(0, 5)) {
+          const hiddenSheetSet = new Set(
+            (wb.Workbook?.Sheets || []).filter(s => s && s.Hidden && s.Hidden !== 0).map(s => s.name)
+          );
+          const isAuxSheet = name => /^(视频|视频封面|pdf\s*文件|configs|info|validation|.*_validation|видео|обложка|инфо|проверка)$/i.test(String(name || "").trim());
+          const isPrimarySheet = name => /^(模板|шаблон|有错误的商品|товары|errors|products|sheet1)$/i.test(String(name || "").trim());
+          const candidateSheets = wb.SheetNames.filter(n => !hiddenSheetSet.has(n) && !isAuxSheet(n));
+          candidateSheets.sort((a, b) => (isPrimarySheet(b) ? 1 : 0) - (isPrimarySheet(a) ? 1 : 0));
+
+          const isValidOfferId = val => {
+            if (!val) return false;
+            if (/^(必填字段|选填字段|非必填|основные|обязательное(\s*поле)?|необязательное(\s*поле)?|货号\*?|артикул|offer_id|offer\s*id|sku|id\s*товара|№|#)$/i.test(val)) return false;
+            if (/必填|选填|请在数据|独一无二|https?:\/\/|[\r\n]/i.test(val)) return false;
+            if (/^[\u4e00-\u9fff\s，。；：！？（）()]+$/.test(val)) return false;
+            if (val.length > 60 && /\s/.test(val)) return false;
+            return true;
+          };
+
+          for (const sheetName of candidateSheets) {
             const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: "" });
             if (!rows || rows.length === 0) continue;
 
@@ -2631,7 +2648,7 @@
             for (let r = hdrIdx + 1; r < rows.length; r++) {
               const row = rows[r];
               const offerId = String(row[colSku] || "").trim();
-              if (!offerId) continue;
+              if (!isValidOfferId(offerId)) continue;
               const errMsg = colErr >= 0 ? String(row[colErr] || "").trim() : "";
               const nameVal = colName >= 0 ? String(row[colName] || "").trim() : "";
               const stockVal = colStock >= 0 ? (Number(row[colStock]) || 0) : 0;
@@ -2643,6 +2660,7 @@
               if (errMsg) entry.messages.add(errMsg);
               if (nameVal && !entry.name) entry.name = nameVal;
             }
+            if (skuErrMap.size > 0) break;
           }
 
           if (skuErrMap.size === 0) {
