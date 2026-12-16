@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.31 · 2026-12-16 02:10</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.32 · 2026-12-16 02:20</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -2593,77 +2593,78 @@
           }
 
           let matchedExisting = 0;
+          const fetchedMap = new Map(fetchedProducts.map(x => [x.offer_id, x]));
+          const tableOnlyProducts = [];
+
           for (const [oid, entry] of skuErrMap.entries()) {
-            const p = existingMap.get(oid);
-            if (p) {
-              p.fromOfficialTable = true;
-              const existingMsgs = new Set((p.errors || []).map(x => String(x.message || "")));
+            const existing = existingMap.get(oid);
+            if (existing) {
+              existing.fromOfficialTable = true;
+              const existingMsgs = new Set((existing.errors || []).map(x => String(x.message || "")));
               for (const m of entry.messages) {
                 if (!existingMsgs.has(m)) {
-                  p.errors.unshift({ code: "official_table_error", message: m });
+                  existing.errors.unshift({ code: "official_table_error", message: m });
                 }
               }
-              const parsed = parseErrorTargets(p.errors);
-              p.errorTargets = parsed.targets;
-              p.hasProhibited = parsed.hasProhibited;
-              p.matchCandidates = computeCategoryMatches(p);
-              if (p.status === "PENDING") generateCardProposal(p, "官方报错表匹配诊断");
+              const parsed = parseErrorTargets(existing.errors);
+              existing.errorTargets = parsed.targets;
+              existing.hasProhibited = parsed.hasProhibited;
+              existing.matchCandidates = computeCategoryMatches(existing);
+              if (existing.status === "PENDING") generateCardProposal(existing, "官方报错表匹配诊断");
+              tableOnlyProducts.push(existing);
               matchedExisting++;
+            } else {
+              const raw = fetchedMap.get(oid) || {
+                offer_id: oid,
+                stock: entry.stock || 0,
+                name: entry.name || oid,
+                description: "",
+                errors: Array.from(entry.messages).map(m => ({ code: "official_table_error", message: m })),
+                category_id: 0,
+                type_id: 0,
+                type_name: "待核对类型",
+                images: [],
+                attributes: [],
+                dimensions: { length_mm: 200, width_mm: 150, height_mm: 50, weight_g: 500 },
+                fromOfficialTable: true
+              };
+              const snapshot = deepClone(raw);
+              const parsed = parseErrorTargets(raw.errors);
+              const itemObj = {
+                ...deepClone(raw),
+                originalSnapshot: snapshot,
+                errorTargets: parsed.targets,
+                hasProhibited: parsed.hasProhibited,
+                status: parsed.hasProhibited ? "BLOCKED" : "PENDING",
+                fixSummary: parsed.hasProhibited ? "含禁售报错，建议归档/删除" : "",
+                matchCandidates: computeCategoryMatches(raw),
+                groupIndex: tableOnlyProducts.length,
+                fromOfficialTable: true
+              };
+              if (!itemObj.hasProhibited) generateCardProposal(itemObj, "官方报错表自动诊断");
+              tableOnlyProducts.push(itemObj);
             }
           }
 
-          const fetchedMap = new Map(fetchedProducts.map(x => [x.offer_id, x]));
-          const newItems = [];
-          for (const [oid, entry] of skuErrMap.entries()) {
-            if (existingMap.has(oid)) continue;
-            const raw = fetchedMap.get(oid) || {
-              offer_id: oid,
-              stock: entry.stock || 0,
-              name: entry.name || oid,
-              description: "",
-              errors: Array.from(entry.messages).map(m => ({ code: "official_table_error", message: m })),
-              category_id: 0,
-              type_id: 0,
-              type_name: "待核对类型",
-              images: [],
-              attributes: [],
-              dimensions: { length_mm: 200, width_mm: 150, height_mm: 50, weight_g: 500 },
-              fromOfficialTable: true
-            };
-            const snapshot = deepClone(raw);
-            const parsed = parseErrorTargets(raw.errors);
-            const itemObj = {
-              ...deepClone(raw),
-              originalSnapshot: snapshot,
-              errorTargets: parsed.targets,
-              hasProhibited: parsed.hasProhibited,
-              status: parsed.hasProhibited ? "BLOCKED" : "PENDING",
-              fixSummary: parsed.hasProhibited ? "含禁售报错，建议归档/删除" : "",
-              matchCandidates: computeCategoryMatches(raw),
-              groupIndex: state.products.length + newItems.length,
-              fromOfficialTable: true
-            };
-            if (!itemObj.hasProhibited) generateCardProposal(itemObj, "官方报错表自动诊断");
-            newItems.push(itemObj);
-          }
+          // Directly display ONLY the uploaded official error table SKUs (no need to sync full store!)
+          state.products = tableOnlyProducts;
+          state.filterCategory = "ALL";
+          state.selectedOfferId = tableOnlyProducts[0]?.offer_id || null;
+          state.progress.syncPct = 100;
+          state.progress.syncLabel = `报错表直显 ${tableOnlyProducts.length} 条`;
+          state.lastSyncTime = `${store.storeName} 报错表 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+          updateSyncBadge("synced", `${store.storeName} 报错表 · ${tableOnlyProducts.length} 条SKU`);
+          renderAll();
 
-          if (newItems.length > 0) {
-            state.products = [...newItems, ...state.products];
-            ensureCategoryAttrsLoaded(store, newItems).then(() => {
+          if (fetchedProducts.length > 0) {
+            ensureCategoryAttrsLoaded(store, tableOnlyProducts).then(() => {
               if (state.activeStoreId === store.id) {
                 renderDetailPanel();
                 saveWorkspaceToStorage();
               }
             }).catch(() => {});
           }
-
-          state.filterCategory = "OFFICIAL_TABLE";
-          const firstTableItem = state.products.find(x => x.fromOfficialTable);
-          if (firstTableItem) state.selectedOfferId = firstTableItem.offer_id;
-          state.lastSyncTime = `${store.storeName} 报错表 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
-          updateSyncBadge("synced", `已导入报错表 · ${allOfferIds.length} 个SKU`);
-          renderAll();
-          showToast(`已针对 ${store.storeName} 导入报错表 ${allOfferIds.length} 个 SKU（匹配现有 ${matchedExisting} 条，线上补拉 ${fetchedProducts.length} 条），已自动生成修改方案`, "success");
+          showToast(`已直显 ${store.storeName} 报错表内 ${tableOnlyProducts.length} 个 SKU（无需全店同步，已自动补拉线上详情与生成方案）`, "success");
         } catch (err) {
           showToast(`解析官方报错表失败：${err.message}`, "error");
         }
