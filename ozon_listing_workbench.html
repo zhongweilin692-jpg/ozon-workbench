@@ -1,0 +1,2164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <title>OZON 商品刊登修正工作台（在线商品卡片级修正）</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background-color: #f4f6fa;
+      color: #0f172a;
+    }
+    .ozon-blue { background-color: #005bff; }
+    .ozon-blue-hover:hover { background-color: #004be0; }
+    .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+    .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    .diff-old { background-color: #fef2f2; color: #991b1b; text-decoration: line-through; }
+    .diff-new { background-color: #ecfdf5; color: #065f46; font-weight: 600; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+  <!-- Top Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-[1480px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl ozon-blue text-white flex items-center justify-center font-bold text-sm shadow-sm">
+          OZ
+        </div>
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.10 · 2026-12-15 19:07</span>
+            <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+              <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+              未同步在线商品
+            </span>
+          </div>
+          <p class="text-xs text-slate-500 hidden sm:block">同步在线「错误」商品 · 区分有/无库存 · 动态解析商品卡片报错 · 人工确认分别修改与回传</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="flex items-center gap-1.5">
+          <select id="activeStoreSelect" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 max-w-[155px]">
+            <option value="">未配置店铺 API</option>
+          </select>
+          <button id="btnStoreApiModal" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 transition">
+            <i data-lucide="key-round" class="w-3.5 h-3.5"></i>
+            <span>店铺 API (<span id="storeCountBadge">0</span>)</span>
+          </button>
+        </div>
+
+        <select id="syncScopeSelect" class="text-xs border border-slate-300 rounded-lg px-2 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500" title="选择同步范围">
+          <option value="VALIDATION_STATE_FAIL">仅同步「错误」列表</option>
+          <option value="ALL_WITH_ERRORS">同步全部含报错/待修改</option>
+        </select>
+
+        <button id="btnSyncErrors" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white ozon-blue ozon-blue-hover shadow-sm transition">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          <span>同步在线报错</span>
+        </button>
+        <button id="btnSyncTree" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
+          <i data-lucide="folder-tree" class="w-3.5 h-3.5"></i>
+          <span>官方类目树</span>
+        </button>
+        <button id="btnImportModal" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
+          <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+          <span>导入表格/JSON</span>
+        </button>
+        <button id="btnAuditModal" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
+          <i data-lucide="history" class="w-3.5 h-3.5"></i>
+          <span>修改记录 (<span id="auditCountBadge">0</span>)</span>
+        </button>
+
+        <div class="relative">
+          <button id="btnExportMenu" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i>
+            <span>导出</span>
+            <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i>
+          </button>
+          <div id="exportDropdown" class="hidden absolute right-0 mt-1.5 w-52 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-40">
+            <button id="btnExportXlsx" class="w-full text-left px-3.5 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center justify-between">
+              <span>导出 Excel (.xlsx 含3个Sheet)</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">推荐</span>
+            </button>
+            <button id="btnExportCsv" class="w-full text-left px-3.5 py-2 text-xs text-slate-700 hover:bg-slate-50">
+              导出 CSV (UTF-8 BOM)
+            </button>
+            <button id="btnExportJson" class="w-full text-left px-3.5 py-2 text-xs text-slate-700 hover:bg-slate-50">
+              导出审计快照 (.json)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-[1480px] w-full mx-auto px-4 sm:px-6 py-4 flex flex-col gap-3.5">
+    <!-- KPI Cards -->
+    <section class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" id="kpiGrid"></section>
+
+    <!-- Live Progress Panel -->
+    <section class="bg-white rounded-xl border border-slate-200 p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" id="progressGrid"></section>
+
+    <!-- Action & Filter Bar -->
+    <section class="bg-white rounded-xl border border-slate-200 p-3 flex flex-col gap-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <!-- Stock & Error Filters -->
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="inline-flex rounded-lg bg-slate-100 p-0.5" id="stockFilterGroup">
+            <button data-stock="ALL" class="stock-tab-btn px-2.5 py-1 rounded-md text-xs font-semibold bg-white text-slate-900 shadow-xs">全部库存</button>
+            <button data-stock="IN_STOCK" class="stock-tab-btn px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 hover:text-slate-900">有库存 (&gt;0)</button>
+            <button data-stock="OUT_OF_STOCK" class="stock-tab-btn px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 hover:text-slate-900">无库存 (=0)</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1" id="categoryFilterTabs"></div>
+        </div>
+
+        <!-- Search & Status -->
+        <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <select id="statusFilter" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="ALL">全部处理状态</option>
+            <option value="PENDING">待生成方案</option>
+            <option value="PROPOSED">已生成方案(待确认)</option>
+            <option value="CONFIRMED">已手动确认(待回传)</option>
+            <option value="PUSHED">已回传 OZON</option>
+            <option value="BLOCKED">禁售拦截/待归档</option>
+          </select>
+          <div class="relative flex-1 sm:w-56">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"></i>
+            <input id="searchInput" type="text" placeholder="搜索货号 / 商品名 / 报错码..." class="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Manual Confirmation Action Bar (Separate for In-Stock & Out-of-Stock) -->
+      <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btnBatchFix" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-900 text-white transition">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            <span>1. 批量诊断卡片方案</span>
+          </button>
+          <button id="btnBatchBrandFix" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-purple-50 border border-purple-200 text-purple-800 hover:bg-purple-100 transition">
+            <span>批量设为无品牌</span>
+          </button>
+          <button id="btnBatchPriceFix" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-sky-50 border border-sky-200 text-sky-800 hover:bg-sky-100 transition">
+            <span>批量校准异常价格</span>
+          </button>
+          <button id="btnBatchDedupeVariant" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 transition" title="按 100+货号@前尾数 修改数量变体与型号名称">
+            <span>批量去重(100+尾数改变体/型号)</span>
+          </button>
+          <button id="btnBatchDescFix" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-teal-50 border border-teal-200 text-teal-800 hover:bg-teal-100 transition">
+            <span>批量规范俄文简介</span>
+          </button>
+          <button id="btnConfirmInStock" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 transition">
+            <i data-lucide="check-square" class="w-3.5 h-3.5"></i>
+            <span>2A. 手动确认「有库存」修改</span>
+          </button>
+          <button id="btnConfirmOutStock" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-800 hover:bg-amber-100 transition">
+            <i data-lucide="check-square" class="w-3.5 h-3.5"></i>
+            <span>2B. 手动确认「无库存」修改</span>
+          </button>
+        </div>
+        <button id="btnPushOzon" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition">
+          <i data-lucide="send" class="w-3.5 h-3.5"></i>
+          <span>3. 回传已确认商品至 OZON</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Split Workspace: Left Table + Right Product Card Editor -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-h-[580px]">
+      <!-- Product List -->
+      <div class="lg:col-span-6 bg-white rounded-xl border border-slate-200 flex flex-col overflow-hidden">
+        <div class="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+          <div class="text-xs font-semibold text-slate-700">
+            在线错误商品列表 <span id="listCountLabel" class="text-slate-400 font-normal ml-1"></span>
+          </div>
+          <button id="btnResetAll" class="text-xs text-slate-500 hover:text-rose-600 transition">清空/重置</button>
+        </div>
+        <div class="overflow-x-auto flex-1 scrollbar-thin">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase bg-slate-50/50">
+                <th class="py-2.5 px-3">商品 / 货号</th>
+                <th class="py-2.5 px-2">库存</th>
+                <th class="py-2.5 px-2">卡片报错 (动态识别)</th>
+                <th class="py-2.5 px-3 text-right">状态</th>
+              </tr>
+            </thead>
+            <tbody id="productTableBody" class="divide-y divide-slate-100 text-xs"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Product Card Editor (Simulating Clicking into OZON Product Card) -->
+      <div class="lg:col-span-6 bg-white rounded-xl border border-slate-200 flex flex-col overflow-hidden" id="detailPanel"></div>
+    </section>
+  </main>
+
+  <!-- Modal: Store API Management -->
+  <div id="storeApiModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">OZON 店铺 API 管理</h3>
+          <p class="text-xs text-slate-500">支持添加单个店铺 API 或按表格格式（店铺名 / Client ID / API密钥）批量导入</p>
+        </div>
+        <button id="closeStoreApiModal" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="px-5 pt-2.5 border-b border-slate-200 flex items-center gap-4 text-xs bg-slate-50/60">
+        <button data-api-tab="single" class="api-tab-btn pb-2 font-semibold border-b-2 border-blue-600 text-blue-600">添加单个 API</button>
+        <button data-api-tab="batch" class="api-tab-btn pb-2 font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-800">表格批量添加 API</button>
+        <button data-api-tab="list" class="api-tab-btn pb-2 font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-800">已配置店铺 (<span id="storeModalCount">0</span>)</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto flex-1 text-xs space-y-4 scrollbar-thin">
+        <div id="apiTabSingle" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">店铺名 <span class="text-rose-500">*</span></label>
+              <input id="inputStoreName" type="text" placeholder="例如：OZ-VOGU" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Client ID <span class="text-rose-500">*</span></label>
+              <input id="inputClientId" type="text" placeholder="例如：320798" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">API 密钥 (Api-Key) <span class="text-rose-500">*</span></label>
+            <input id="inputApiKey" type="text" placeholder="例如：4ab95a84-9844-417c-xxxx-xxxxxxxxxxxx" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="block font-semibold text-slate-700">API 网关地址（默认本地代理 http://127.0.0.1:18080）</label>
+              <button type="button" id="btnUseLocalProxy" class="text-[11px] font-semibold text-blue-600 hover:underline">填入 http://127.0.0.1:18080</button>
+            </div>
+            <input id="inputApiGateway" type="text" value="http://127.0.0.1:18080" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <div class="text-[11px] text-amber-900">
+              <div class="font-bold">本地代理说明（端口 18080，避开 Windows 保留端口）</div>
+              <div>请运行 <code class="bg-amber-100 px-1 rounded">python ozon_proxy.py</code> 保持开启，即可从工作台实时同步店铺在线错误商品。</div>
+            </div>
+            <button type="button" id="btnDownloadProxyScript" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs shrink-0">下载 ozon_proxy.py</button>
+          </div>
+          <div class="pt-1 flex justify-end">
+            <button id="btnAddSingleApi" class="px-4 py-2 rounded-lg ozon-blue ozon-blue-hover text-white font-semibold">添加并设为当前店铺</button>
+          </div>
+        </div>
+
+        <div id="apiTabBatch" class="hidden space-y-3">
+          <div class="p-3 rounded-xl bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-semibold text-blue-900">标准表格表头格式</div>
+              <div class="text-[11px] text-blue-700 mt-0.5 font-mono">A列: 店铺名 | B列: Client ID | C列: API密钥</div>
+            </div>
+            <button id="btnDownloadApiTemplate" class="px-3 py-1.5 rounded-lg bg-white border border-blue-300 text-blue-700 font-semibold hover:bg-blue-50">下载标准模板 (.xlsx)</button>
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1.5">方式一：上传 Excel (.xlsx/.xls) 或 CSV 文件</label>
+            <input id="fileApiBatchInput" type="file" accept=".xlsx,.xls,.csv" class="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1.5">方式二：直接从 Excel 复制粘贴多行</label>
+            <textarea id="textareaApiBatch" rows="4" class="w-full border border-slate-300 rounded-lg p-2.5 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="店铺名&#9;Client ID&#9;API密钥&#10;OZ-ATSP&#9;2871317&#9;4ab95a84-9844-417c-9xxx-xxxxxxxxxxxx"></textarea>
+          </div>
+          <div class="flex justify-end">
+            <button id="btnImportBatchApi" class="px-4 py-2 rounded-lg ozon-blue ozon-blue-hover text-white font-semibold">解析并批量添加</button>
+          </div>
+        </div>
+
+        <div id="apiTabList" class="hidden space-y-2">
+          <div id="storeListContainer" class="space-y-2"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Official Category Tree Browser -->
+  <div id="treeModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">OZON 官方类目树 (/v1/description-category/tree)</h3>
+          <p class="text-xs text-slate-500">同步店铺时自动拉取实时类目树；可点击「选用」直接应用到当前编辑的商品卡片</p>
+        </div>
+        <button id="closeTreeModal" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="p-3 border-b border-slate-200 bg-slate-50 flex items-center gap-2">
+        <i data-lucide="search" class="w-4 h-4 text-slate-400"></i>
+        <input id="treeSearchInput" type="text" placeholder="搜索类目名称、description_category_id 或 type_id..." class="flex-1 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      </div>
+      <div id="treeContainer" class="p-4 overflow-y-auto flex-1 space-y-2 text-xs scrollbar-thin"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Global Audit Log -->
+  <div id="auditModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">可追溯修改记录 (Audit Trail)</h3>
+          <p class="text-xs text-slate-500">所有自动诊断方案与人工卡片修改均保留原始快照</p>
+        </div>
+        <button id="closeAuditModal" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div id="auditListContainer" class="p-4 overflow-y-auto flex-1 space-y-2 text-xs scrollbar-thin"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Import CSV / JSON -->
+  <div id="importModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">导入店铺报错表格或 API JSON</h3>
+          <p class="text-xs text-slate-500">支持上传 OZON 导出的 .xlsx / .csv（含库存列、货号、错误说明等），或粘贴 JSON</p>
+        </div>
+        <button id="closeImportModal" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="p-5 space-y-4 overflow-y-auto text-xs">
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1.5">方式一：选择本地 .xlsx / .csv 文件</label>
+          <input id="fileImportInput" type="file" accept=".xlsx,.xls,.csv,.json" class="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1.5">方式二：粘贴 JSON 数组</label>
+          <textarea id="jsonImportTextarea" rows="5" class="w-full border border-slate-300 rounded-lg p-2.5 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder='[{"offer_id":"AAD0392860003@127HW","name":"Катушкодержатель металлический","stock":12,"errors":[{"code":"attribute_error","message":"类型 — 商品照片与其类型不符"}]}]'></textarea>
+        </div>
+      </div>
+      <div class="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
+        <button id="cancelImportBtn" class="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-white">取消</button>
+        <button id="confirmImportBtn" class="px-3.5 py-1.5 rounded-lg ozon-blue ozon-blue-hover text-xs font-semibold text-white">解析并导入队列</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <script>
+    // =========================================================================
+    // 1. Official Category Tree (Populated live via /v1/description-category/tree)
+    // =========================================================================
+    let OZON_CATEGORY_TREE = [
+      {
+        description_category_id: 17028922,
+        category_name_ru: "Строительство и ремонт",
+        category_name_zh: "建材与五金工具",
+        children: [
+          {
+            description_category_id: 17028945,
+            category_name_ru: "Ручной инструмент",
+            category_name_zh: "手动工具",
+            types: [
+              { type_id: 92411, type_name_ru: "Набор торцевых головок", type_name_zh: "套筒扳手套装", keywords: ["套筒", "扳手", "головк", "торцев"] },
+              { type_id: 92415, type_name_ru: "Набор инструментов универсальный", type_name_zh: "多功能组合工具包", keywords: ["工具包", "工具组", "набор инструмент"] }
+            ]
+          }
+        ]
+      },
+      {
+        description_category_id: 17028750,
+        category_name_ru: "Охота, рыбалка, туризм",
+        category_name_zh: "户外与钓鱼装备",
+        children: [
+          {
+            description_category_id: 17028755,
+            category_name_ru: "Аксессуары для рыбалки",
+            category_name_zh: "钓鱼配件与装备",
+            types: [
+              { type_id: 96101, type_name_ru: "Катушкодержатель", type_name_zh: "渔轮座/轮座配件", keywords: ["катушкодержатель", "держатель катушки", "轮座", "спиннинг"] },
+              { type_id: 96105, type_name_ru: "Садок рыболовный / Сетка", type_name_zh: "钓鱼网兜/抄网", keywords: ["сетка", "сеть рыболов", "网", "рыб"] },
+              { type_id: 96109, type_name_ru: "Заводное кольцо рыболовное", type_name_zh: "路亚双圈/连接环", keywords: ["кольц", "двойные кольца", "双圈"] }
+            ]
+          }
+        ]
+      }
+    ];
+
+    function getAllCategoryLeaves() {
+      const leaves = [];
+      for (const root of OZON_CATEGORY_TREE) {
+        for (const sub of (root.children || [])) {
+          for (const t of (sub.types || [])) {
+            leaves.push({
+              root_name: root.category_name_zh || root.category_name_ru,
+              description_category_id: sub.description_category_id,
+              category_name_ru: sub.category_name_ru,
+              category_name_zh: sub.category_name_zh || sub.category_name_ru,
+              type_id: t.type_id,
+              type_name_ru: t.type_name_ru,
+              type_name_zh: t.type_name_zh || t.type_name_ru,
+              keywords: t.keywords || [],
+              fullPath: `${root.category_name_zh || root.category_name_ru} > ${sub.category_name_zh || sub.category_name_ru} > ${t.type_name_zh || t.type_name_ru}`
+            });
+          }
+        }
+      }
+      return leaves;
+    }
+
+    // =========================================================================
+    // 2. Application State (Zero Sample Data)
+    // =========================================================================
+    const state = {
+      products: [],
+      selectedOfferId: null,
+      activeTab: "card", // card | diff | log
+      filterStock: "ALL", // ALL | IN_STOCK | OUT_OF_STOCK
+      filterCategory: "ALL",
+      filterStatus: "ALL",
+      searchQuery: "",
+      auditLogs: [],
+      stores: [],
+      activeStoreId: "",
+      activeApiTab: "single",
+      lastSyncTime: "未同步",
+      categoryAttrCache: {},
+      progress: {
+        syncLabel: "待同步", syncPct: 0,
+        pushLabel: "待回传", pushPct: 0
+      }
+    };
+
+    function deepClone(obj) { return JSON.parse(JSON.stringify(obj)); }
+
+    function loadStoresFromStorage() {
+      try {
+        const raw = localStorage.getItem("ozon_workbench_stores");
+        if (raw) {
+          state.stores = JSON.parse(raw) || [];
+          if (state.stores.length > 0 && !state.activeStoreId) {
+            state.activeStoreId = state.stores[0].id;
+          }
+        }
+      } catch (e) {}
+    }
+
+    function saveStoresToStorage() {
+      try {
+        localStorage.setItem("ozon_workbench_stores", JSON.stringify(state.stores));
+      } catch (e) {}
+    }
+
+    // =========================================================================
+    // 3. Dynamic Error Classification & Card-Level Diagnosis Engine
+    // =========================================================================
+    function parseErrorTargets(errors) {
+      // Dynamically inspect every error object on the product card
+      const targets = new Set();
+      let hasProhibited = false;
+      for (const err of (errors || [])) {
+        const msg = `${err.code || ""} ${err.field || ""} ${err.message || ""} ${err.description || ""} ${err.texts?.description || ""}`.toLowerCase();
+        if (msg.includes("запрещ") || msg.includes("禁止") || msg.includes("prohibit") || msg.includes("оружи")) {
+          hasProhibited = true;
+          targets.add("PROHIBITED");
+        }
+        if (msg.includes("тип") || msg.includes("type") || msg.includes("категор") || msg.includes("类型") || msg.includes("类目")) {
+          targets.add("CATEGORY_TYPE");
+        }
+        if (msg.includes("spu_already_exists") || msg.includes("already_exists") || err.field === "spu" || msg.includes("дубл") || msg.includes("объедин") || msg.includes("вариатив") || msg.includes("повтор") || msg.includes("合并") || msg.includes("可变") || msg.includes("类似商品") || msg.includes("重复") || msg.includes("duplicate")) {
+          targets.add("DUPLICATE_MERGE");
+        }
+        if (msg.includes("简介") || msg.includes("описан") || msg.includes("外文") || msg.includes("无意义")) {
+          targets.add("DESCRIPTION");
+        }
+        if (msg.includes("габарит") || msg.includes("вес") || msg.includes("размер") || msg.includes("尺寸") || msg.includes("重量") || err.field === "dimensions") {
+          targets.add("DIMENSIONS");
+        }
+        if (msg.includes("фото") || msg.includes("изображ") || msg.includes("image") || msg.includes("照片") || msg.includes("图片")) {
+          targets.add("IMAGES");
+        }
+        if (err.attribute_id || msg.includes("атрибут") || msg.includes("характерист") || msg.includes("属性") || msg.includes("обязательн")) {
+          targets.add("ATTRIBUTES");
+        }
+        if (msg.includes("назван") || msg.includes("наименован") || msg.includes("名称") || msg.includes("标题")) {
+          targets.add("NAME");
+        }
+        if (msg.includes("цен") || msg.includes("price") || msg.includes("价格") || msg.includes("负数")) {
+          targets.add("PRICE");
+        }
+        if (msg.includes("бренд") || msg.includes("brand") || msg.includes("品牌")) {
+          targets.add("BRAND");
+        }
+      }
+      if (targets.size === 0 && (errors || []).length > 0) targets.add("ATTRIBUTES");
+      return { targets: Array.from(targets), hasProhibited };
+    }
+
+    function computeCategoryMatches(product) {
+      const text = `${product.name || ""} ${product.description || ""}`.toLowerCase();
+      const leaves = getAllCategoryLeaves();
+      const scored = leaves.map(leaf => {
+        let hits = 0;
+        const matchedKeywords = [];
+        for (const kw of leaf.keywords) {
+          if (kw && text.includes(kw.toLowerCase())) {
+            hits += 1;
+            matchedKeywords.push(kw);
+          }
+        }
+        let score = hits > 0 ? Math.min(98, 60 + hits * 12) : 25;
+        return { ...leaf, score, matchedKeywords };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      return scored.slice(0, 5);
+    }
+
+    function initProducts(rawList) {
+      state.products = rawList.map((raw, idx) => {
+        const snapshot = deepClone(raw);
+        const parsed = parseErrorTargets(raw.errors);
+        return {
+          ...deepClone(raw),
+          originalSnapshot: snapshot,
+          errorTargets: parsed.targets,
+          hasProhibited: parsed.hasProhibited,
+          status: parsed.hasProhibited ? "BLOCKED" : "PENDING",
+          fixSummary: parsed.hasProhibited ? "含禁售报错，建议归档/删除" : "",
+          matchCandidates: computeCategoryMatches(raw),
+          groupIndex: idx
+        };
+      });
+      state.selectedOfferId = state.products[0]?.offer_id || null;
+    }
+
+    function addAuditLog(offerId, actor, actionType, field, oldVal, newVal, reason) {
+      const now = new Date();
+      const ts = now.toTimeString().slice(0, 8);
+      state.auditLogs.unshift({
+        id: "LOG-" + Math.random().toString(36).slice(2, 8).toUpperCase(),
+        timestamp: `2026-12-15 ${ts}`,
+        offerId,
+        actor,
+        actionType,
+        field,
+        oldValue: typeof oldVal === "object" ? JSON.stringify(oldVal) : String(oldVal ?? ""),
+        newValue: typeof newVal === "object" ? JSON.stringify(newVal) : String(newVal ?? ""),
+        reason
+      });
+    }
+
+    // Extract tail number before '@' in offer_id (e.g. AAD0037503004@127HW -> 4, so 100 + 4 = 104)
+    function computeTailDiffNumber(offerId) {
+      const beforeAt = String(offerId || "").split("@")[0];
+      const m = beforeAt.match(/(\d{1,3})$/);
+      const tail = m ? parseInt(m[1], 10) : 1;
+      return 100 + tail;
+    }
+
+    function getAttrText(prod, regex, fallbackId = null) {
+      const a = (prod.attributes || []).find(x => (fallbackId && x.id === fallbackId) || regex.test(x.name || ""));
+      return a && a.values && a.values[0] ? String(a.values[0].value || "").trim() : "";
+    }
+
+    function applyDuplicateVariantRule(p, actor = "去重变体引擎") {
+      if (!Array.isArray(p.attributes)) p.attributes = [];
+      const myModel = getAttrText(p, /название модели|型号名称/i, 9048);
+      const myUnitQty = getAttrText(p, /统一计量单位|единиц[а-я]*\s*измерен|единиц\s*в\s*одном\s*товаре/i);
+
+      // Check if same 型号名称 siblings have distinct 统一计量单位中的商品数量
+      let useUnitQty = false;
+      if (myUnitQty && /^\d+(\.\d+)?$/.test(myUnitQty)) {
+        const siblings = state.products.filter(other => other.offer_id !== p.offer_id && myModel && getAttrText(other, /название модели|型号名称/i, 9048) === myModel);
+        const conflict = siblings.some(other => getAttrText(other, /统一计量单位|единиц[а-я]*\s*измерен|единиц\s*в\s*одном\s*товаре/i) === myUnitQty);
+        if (!conflict) useUnitQty = true;
+      }
+
+      const diffNum = useUnitQty ? myUnitQty : computeTailDiffNumber(p.offer_id);
+      const qtyReason = useUnitQty
+        ? `同型号下「统一计量单位中的商品数量」唯一 (${myUnitQty})，优先采用该数量作为变体`
+        : `保留原型号名称与单件重量，按「100+货号@前尾数」填写变体数量 (${diffNum})`;
+      const beforeAt = String(p.offer_id || "").split("@")[0];
+      const schema = state.categoryAttrCache[`${p.category_id}_${p.type_id}`] || [];
+      const changedParts = [];
+
+      // 1. Priority: Quantity VARIANT attribute (e.g. "数量, 件" / "数量，件" / "Количество, шт"), NEVER "原厂包装数量" or "单件重量"!
+      const isExcluded = name => /原厂|заводск|упаковок|重量|вес|颜色|цвет|размер|尺寸/i.test(name || "");
+      const isQtyName = name => !isExcluded(name) && (/^数量([,，\s(（]|$)|количество(,?\s*шт|\s*в\s*упаковке|$)/i.test((name || "").trim()));
+      const qtySchema = schema.find(a => a.is_aspect && isQtyName(a.name)) || schema.find(a => isQtyName(a.name));
+      let qtyAttr = p.attributes.find(a => (qtySchema && a.id === qtySchema.id) || isQtyName(a.name));
+      if (!qtyAttr && qtySchema) {
+        qtyAttr = { id: qtySchema.id, name: qtySchema.name, values: [] };
+        p.attributes.push(qtyAttr);
+      }
+      if (qtyAttr) {
+        const oldQ = (qtyAttr.values || []).map(v => v.value).join(", ");
+        qtyAttr.values = [{ value: String(diffNum) }];
+        addAuditLog(p.offer_id, actor, "数量变体去重", `attr:${qtyAttr.id}(${qtyAttr.name || '数量, 件'})`, oldQ || "(空)", String(diffNum), qtyReason);
+        changedParts.push(`数量,件=${diffNum}`);
+        return changedParts;
+      }
+
+      // 3. Last resort when category has no variable variant attributes: differentiate 型号名称
+      let modelAttr = p.attributes.find(a => a.id === 9048 || /название модели|модель|型号名称/i.test(a.name || ""));
+      if (!modelAttr) {
+        modelAttr = { id: 9048, name: "型号名称 (Название модели)", values: [{ value: `${beforeAt}-${diffNum}` }] };
+        p.attributes.push(modelAttr);
+        addAuditLog(p.offer_id, actor, "型号名称去重", "attr:9048(型号名称)", "(空)", `${beforeAt}-${diffNum}`, "当前类目无可用变体，调整型号名称去重");
+        changedParts.push(`型号=${beforeAt}-${diffNum}`);
+      } else {
+        const oldM = (modelAttr.values || []).map(v => v.value).join(", ");
+        const newM = oldM.includes(String(diffNum)) ? oldM : (oldM ? `${oldM}-${diffNum}` : `${beforeAt}-${diffNum}`);
+        if (newM !== oldM) {
+          modelAttr.values = [{ value: newM }];
+          addAuditLog(p.offer_id, actor, "型号名称去重", `attr:${modelAttr.id}(型号名称)`, oldM || "(空)", newM, "当前类目无可用变体，调整型号名称去重");
+          changedParts.push(`型号=${newM}`);
+        }
+      }
+      return changedParts;
+    }
+
+    function fixDescriptionToRussian(p, actor = "简介规范引擎") {
+      if (!Array.isArray(p.attributes)) p.attributes = [];
+      const oldDesc = p.description || "";
+      // Build clean, natural Russian description from the product's Russian title (stripping CJK/Latin noise)
+      const cleanName = String(p.name || p.offer_id)
+        .replace(/[\u4e00-\u9fff]+/g, "")
+        .replace(/[a-zA-Z]{3,}/g, "")
+        .replace(/\s{2,}/g, " ")
+        .trim() || "Качественный аксессуар для рыбалки и активного отдыха";
+      const newDesc = `${cleanName}. Изделие выполнено из прочных и износостойких материалов, обеспечивающих надежность и долгий срок службы. Практичная конструкция гарантирует удобство в использовании и подходит для регулярного применения.`;
+      p.description = newDesc;
+      let descAttr = p.attributes.find(a => a.id === 4191 || /аннотац|описан|简介/i.test(a.name || ""));
+      if (!descAttr) {
+        descAttr = { id: 4191, name: "简介 (Аннотация)", values: [{ value: newDesc }] };
+        p.attributes.push(descAttr);
+      } else {
+        descAttr.values = [{ value: newDesc }];
+      }
+      addAuditLog(p.offer_id, actor, "俄文简介规范化", "attr:4191(简介)", oldDesc.slice(0, 60) || "(空)", newDesc.slice(0, 60), "重写为规范俄文商品简介，修复 DESCRIPTION_DECLINE 报错");
+      return true;
+    }
+
+    // Generate proposed card-level edits (imitating manual card editing) WITHOUT auto-confirming
+    function generateCardProposal(p, actor = "卡片诊断引擎") {
+      if (p.hasProhibited) {
+        p.status = "BLOCKED";
+        p.fixSummary = "禁售品拦截：建议在后台删除或归档";
+        return "BLOCKED";
+      }
+
+      const actions = [];
+      // 1. Category / Type fix if flagged
+      if (p.errorTargets.includes("CATEGORY_TYPE") && p.matchCandidates.length > 0) {
+        const best = p.matchCandidates.find(c => c.type_id !== p.type_id) || p.matchCandidates[0];
+        if (best && best.type_id !== p.type_id) {
+          addAuditLog(p.offer_id, actor, "类目匹配建议", "type_id", `${p.type_name} (${p.type_id})`, `${best.type_name_zh} (${best.type_id})`, `根据标题与描述匹配官方类目（匹配度 ${best.score}%）`);
+          p.category_id = best.description_category_id;
+          p.type_id = best.type_id;
+          p.type_name = `${best.type_name_ru} (${best.type_name_zh})`;
+          actions.push("类目类型");
+        }
+      }
+
+      // 2. Image reorder if duplicate merge or image error
+      if ((p.errorTargets.includes("DUPLICATE_MERGE") || p.errorTargets.includes("IMAGES")) && p.images.length > 1) {
+        const origImgs = [...p.images];
+        const first = p.images.shift();
+        p.images.push(first);
+        addAuditLog(p.offer_id, actor, "图片顺位轮换", "images[]", origImgs.length + "张(首图:" + origImgs[0] + ")", p.images.length + "张(首图:" + p.images[0] + ")", "轮换主图顺位，降低重复/图片报错风险");
+        actions.push("图片顺位");
+      }
+
+      // 3. Duplicate / Merge Risk -> Apply 100+tail quantity variant & 型号名称 rule
+      if (p.errorTargets.includes("DUPLICATE_MERGE")) {
+        const dedupeParts = applyDuplicateVariantRule(p, actor);
+        if (dedupeParts.length > 0) actions.push(`去重(${dedupeParts.join(",")})`);
+      } else if (p.errorTargets.includes("ATTRIBUTES")) {
+        const flaggedIds = new Set((p.errors || []).map(e => e.attribute_id).filter(Boolean));
+        if (Array.isArray(p.attributes)) {
+          for (const attr of p.attributes) {
+            if (flaggedIds.has(attr.id) && !(attr.values || []).length) {
+              attr.values = [{ value: p.offer_id.split("@")[0] }];
+              addAuditLog(p.offer_id, actor, "补全卡片属性", `attr:${attr.id}`, "(空)", attr.values[0].value, "补全报错提示的缺失属性值");
+              actions.push("补全属性");
+            }
+          }
+        }
+      }
+
+      // 4. Dimension outlier check (10x unit fix)
+      if (p.errorTargets.includes("DIMENSIONS") && p.dimensions.length_mm > 1500) {
+        const oldD = `${p.dimensions.length_mm}×${p.dimensions.width_mm}×${p.dimensions.height_mm}mm / ${p.dimensions.weight_g}g`;
+        p.dimensions = {
+          length_mm: Math.round(p.dimensions.length_mm / 10),
+          width_mm: Math.round(p.dimensions.width_mm / 10),
+          height_mm: Math.round(p.dimensions.height_mm / 10),
+          weight_g: Math.round(p.dimensions.weight_g / 10)
+        };
+        const newD = `${p.dimensions.length_mm}×${p.dimensions.width_mm}×${p.dimensions.height_mm}mm / ${p.dimensions.weight_g}g`;
+        addAuditLog(p.offer_id, actor, "尺寸量纲校准", "dimensions", oldD, newD, "检测到疑似 10 倍单位录入异常");
+        actions.push("尺寸重量");
+      }
+
+      // 5. Brand error -> set Нет бренда (attribute_id: 85 or name contains Бренд/品牌)
+      if (p.errorTargets.includes("BRAND") && Array.isArray(p.attributes)) {
+        let brandAttr = p.attributes.find(a => a.id === 85 || /бренд|品牌/i.test(a.name || ""));
+        if (brandAttr) {
+          const oldB = (brandAttr.values || []).map(v => v.value).join(", ");
+          brandAttr.values = [{ value: "Нет бренда" }];
+          addAuditLog(p.offer_id, actor, "品牌合规修正", `attr:${brandAttr.id}`, oldB || "(空)", "Нет бренда", "缺乏品牌授权文件，按规则设为无品牌 (Нет бренда)");
+          actions.push("无品牌");
+        }
+      }
+
+      // 5.5 Description error (DESCRIPTION_DECLINE / 简介外文或无意义)
+      if (p.errorTargets.includes("DESCRIPTION")) {
+        if (fixDescriptionToRussian(p, actor)) {
+          actions.push("规范俄文简介");
+        }
+      }
+
+      // 6. Price error -> ensure positive valid price from old_price or fallback
+      if (p.errorTargets.includes("PRICE")) {
+        const curP = parseFloat(p.price || 0);
+        const oldP = parseFloat(p.old_price || 0);
+        if (curP <= 0) {
+          const fixedPrice = oldP > 0 ? String(oldP) : "100";
+          addAuditLog(p.offer_id, actor, "价格异常校准", "price", p.price, fixedPrice, "修正负数或零价格（保留其余原卡片属性）");
+          p.price = fixedPrice;
+          actions.push("价格校准");
+        }
+      }
+
+      p.status = "PROPOSED";
+      p.fixSummary = actions.length > 0 ? `建议修改: ${actions.join(" + ")} (保留原属性)` : "已标记待人工核对卡片字段";
+      return "PROPOSED";
+    }
+
+    function revertProductToOriginal(offerId) {
+      const p = state.products.find(x => x.offer_id === offerId);
+      if (!p) return;
+      const snap = deepClone(p.originalSnapshot);
+      addAuditLog(offerId, "人工操作", "回滚卡片", "全部字段", p.status, "PENDING", "已恢复至同步时的原始卡片数据");
+      Object.assign(p, snap);
+      const parsed = parseErrorTargets(p.errors);
+      p.errorTargets = parsed.targets;
+      p.hasProhibited = parsed.hasProhibited;
+      p.status = parsed.hasProhibited ? "BLOCKED" : "PENDING";
+      p.fixSummary = "";
+      p.matchCandidates = computeCategoryMatches(p);
+      showToast(`已将 ${offerId} 恢复为原始卡片数据`, "info");
+      renderAll();
+    }
+
+    // =========================================================================
+    // 4. Rendering Functions
+    // =========================================================================
+    const STATUS_META = {
+      PENDING: { label: "待处理", cls: "bg-slate-100 text-slate-700" },
+      PROPOSED: { label: "方案待确认", cls: "bg-blue-50 text-blue-700 border border-blue-200" },
+      CONFIRMED: { label: "已手动确认", cls: "bg-emerald-50 text-emerald-700 border border-emerald-200" },
+      PUSHED: { label: "已回传 OZON", cls: "bg-indigo-50 text-indigo-700 border border-indigo-200" },
+      BLOCKED: { label: "禁售拦截", cls: "bg-rose-50 text-rose-700 border border-rose-200" }
+    };
+
+    const TARGET_LABELS = {
+      CATEGORY_TYPE: "类目/类型",
+      IMAGES: "图片问题",
+      ATTRIBUTES: "属性缺失/异常",
+      DUPLICATE_MERGE: "合并/可变冲突",
+      DIMENSIONS: "尺寸重量",
+      NAME: "标题规范",
+      PRICE: "价格异常",
+      BRAND: "品牌缺失/认证",
+      DESCRIPTION: "简介描述异常",
+      PROHIBITED: "禁售拦截"
+    };
+
+    function renderKPIs() {
+      const total = state.products.length;
+      const inStock = state.products.filter(p => p.stock > 0);
+      const outStock = state.products.filter(p => p.stock <= 0);
+      const totalUnits = inStock.reduce((acc, p) => acc + p.stock, 0);
+      const proposed = state.products.filter(p => p.status === "PROPOSED").length;
+      const confirmed = state.products.filter(p => p.status === "CONFIRMED" || p.status === "PUSHED").length;
+
+      const cards = [
+        { title: "在线报错总数", val: total, sub: "来自店铺错误列表", color: "text-slate-900", icon: "layers" },
+        { title: "有库存报错 (>0)", val: inStock.length, sub: `累计库存 ${totalUnits} 件 · 优先处理`, color: "text-emerald-600", icon: "package-check" },
+        { title: "无库存报错 (=0)", val: outStock.length, sub: "可批量确认或归档", color: "text-amber-600", icon: "package-x" },
+        { title: "方案待确认", val: proposed, sub: "需人工核对后确认", color: "text-blue-600", icon: "clipboard-check" },
+        { title: "已手动确认/回传", val: confirmed, sub: `完成率 ${total ? Math.round((confirmed / total) * 100) : 0}%`, color: "text-indigo-600", icon: "send" }
+      ];
+
+      document.getElementById("kpiGrid").innerHTML = cards.map(c => `
+        <div class="bg-white rounded-xl border border-slate-200 p-3 flex items-start justify-between">
+          <div>
+            <div class="text-xs text-slate-500 font-medium">${c.title}</div>
+            <div class="text-2xl font-bold mt-0.5 ${c.color}">${c.val}</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">${c.sub}</div>
+          </div>
+          <div class="p-2 rounded-lg bg-slate-50 text-slate-500">
+            <i data-lucide="${c.icon}" class="w-4 h-4"></i>
+          </div>
+        </div>
+      `).join("");
+      document.getElementById("auditCountBadge").textContent = state.auditLogs.length;
+    }
+
+    function renderFilterTabs() {
+      document.querySelectorAll(".stock-tab-btn").forEach(btn => {
+        const active = btn.dataset.stock === state.filterStock;
+        btn.className = `stock-tab-btn px-2.5 py-1 rounded-md text-xs transition ${active ? 'font-semibold bg-white text-slate-900 shadow-xs' : 'font-medium text-slate-600 hover:text-slate-900'}`;
+      });
+
+      const tabs = [
+        { key: "ALL", label: "全部报错" },
+        { key: "CATEGORY_TYPE", label: "类目/类型" },
+        { key: "ATTRIBUTES", label: "属性报错" },
+        { key: "IMAGES", label: "图片报错" },
+        { key: "DUPLICATE_MERGE", label: "合并冲突" },
+        { key: "DIMENSIONS", label: "尺寸重量" }
+      ];
+      document.getElementById("categoryFilterTabs").innerHTML = tabs.map(t => {
+        const count = t.key === "ALL" ? state.products.length : state.products.filter(p => p.errorTargets.includes(t.key)).length;
+        const active = state.filterCategory === t.key;
+        return `
+          <button data-cat="${t.key}" class="cat-tab-btn px-2 py-1 rounded-lg text-[11px] font-medium transition ${active ? 'ozon-blue text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+            ${t.label} <span class="opacity-75">${count}</span>
+          </button>
+        `;
+      }).join("");
+    }
+
+    function getFilteredProducts() {
+      const q = state.searchQuery.trim().toLowerCase();
+      return state.products.filter(p => {
+        if (state.filterStock === "IN_STOCK" && p.stock <= 0) return false;
+        if (state.filterStock === "OUT_OF_STOCK" && p.stock > 0) return false;
+        if (state.filterCategory !== "ALL" && !p.errorTargets.includes(state.filterCategory)) return false;
+        if (state.filterStatus !== "ALL" && p.status !== state.filterStatus) return false;
+        if (q) {
+          const errText = (p.errors || []).map(e => `${e.code || ""} ${e.message || ""}`).join(" ").toLowerCase();
+          if (!p.offer_id.toLowerCase().includes(q) && !p.name.toLowerCase().includes(q) && !errText.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderProductTable() {
+      const list = getFilteredProducts();
+      document.getElementById("listCountLabel").textContent = `显示 ${list.length} / ${state.products.length} 条`;
+
+      if (list.length === 0) {
+        document.getElementById("productTableBody").innerHTML = `
+          <tr>
+            <td colspan="4" class="py-14 text-center text-slate-400 space-y-2">
+              <div class="text-sm font-medium text-slate-600">${state.products.length === 0 ? '当前工作台为空' : '没有符合当前筛选条件的报错商品'}</div>
+              <div class="text-xs text-slate-400">${state.products.length === 0 ? '请点击顶部「店铺 API」配置密钥并启动本地代理，然后点击「同步在线报错」拉取后台错误商品。' : '请尝试切换库存或报错筛选条件。'}</div>
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      document.getElementById("productTableBody").innerHTML = list.map(p => {
+        const isSelected = p.offer_id === state.selectedOfferId;
+        const stMeta = STATUS_META[p.status] || STATUS_META.PENDING;
+        const firstImg = p.images[0] || "";
+        const isUrl = firstImg.startsWith("http");
+        const firstErrMsg = (p.errors && p.errors[0]) ? (p.errors[0].message || p.errors[0].description || p.errors[0].code) : "存在异常";
+
+        return `
+          <tr data-offer-id="${p.offer_id}" class="product-row cursor-pointer transition ${isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'}">
+            <td class="py-2.5 px-3 align-top">
+              <div class="flex items-start gap-2.5">
+                <div class="w-10 h-10 rounded-lg border border-slate-200 bg-slate-50 shrink-0 overflow-hidden flex items-center justify-center">
+                  ${isUrl ? `<img src="${firstImg}" alt="" class="w-full h-full object-cover" />` : `<i data-lucide="package" class="w-4 h-4 text-slate-400"></i>`}
+                </div>
+                <div class="min-w-0">
+                  <div class="font-mono font-semibold text-slate-900 text-[11px]">${p.offer_id}</div>
+                  <div class="text-slate-600 line-clamp-2 mt-0.5 leading-snug max-w-[200px]">${p.name}</div>
+                </div>
+              </div>
+            </td>
+            <td class="py-2.5 px-2 align-top whitespace-nowrap">
+              ${p.stock > 0
+                ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">有库存 ${p.stock}</span>`
+                : `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500">无库存 0</span>`
+              }
+            </td>
+            <td class="py-2.5 px-2 align-top">
+              <div class="flex flex-wrap gap-1 mb-1">
+                ${p.errorTargets.map(t => `<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium">${TARGET_LABELS[t] || t}</span>`).join("")}
+              </div>
+              <div class="text-[11px] text-slate-500 line-clamp-2 max-w-[190px]" title="${firstErrMsg}">${firstErrMsg}</div>
+            </td>
+            <td class="py-2.5 px-3 align-top text-right whitespace-nowrap">
+              <span class="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium ${stMeta.cls}">${stMeta.label}</span>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function renderDetailPanel() {
+      const panel = document.getElementById("detailPanel");
+      const p = state.products.find(x => x.offer_id === state.selectedOfferId);
+      if (!p) {
+        panel.innerHTML = `<div class="p-8 text-center text-slate-400 text-xs m-auto">请在左侧选择一个在线报错商品，打开商品卡片编辑器</div>`;
+        return;
+      }
+
+      const orig = p.originalSnapshot;
+      const stMeta = STATUS_META[p.status] || STATUS_META.PENDING;
+      const itemLogs = state.auditLogs.filter(l => l.offerId === p.offer_id);
+      const flaggedAttrIds = new Set((p.errors || []).map(e => e.attribute_id).filter(Boolean));
+      const schemaAttrs = state.categoryAttrCache[`${p.category_id}_${p.type_id}`] || [];
+
+      let tabBody = "";
+      if (state.activeTab === "card") {
+        tabBody = `
+          <div class="space-y-4">
+            <!-- 1. All Dynamic Errors on this Product Card -->
+            <div class="p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="text-[11px] font-bold text-rose-900">商品卡片报错明细 (共 ${(p.errors || []).length} 项)</span>
+                <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${p.stock > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}">
+                  ${p.stock > 0 ? `有库存: ${p.stock} 件` : '无库存: 0 件'}
+                </span>
+              </div>
+              ${(p.errors || []).map((err, i) => `
+                <div class="p-2 rounded-lg bg-white/80 border border-rose-200 text-[11px]">
+                  <div class="flex items-center justify-between text-rose-800 font-semibold">
+                    <span>#${i + 1} [${err.code || 'ERROR'}] ${err.field ? `字段: ${err.field}` : ''} ${err.attribute_id ? `属性ID: ${err.attribute_id}` : ''}</span>
+                    <span class="text-[10px] uppercase">${err.level || 'ERROR'}</span>
+                  </div>
+                  <div class="text-rose-900 mt-0.5">${err.message || err.description || err.texts?.description || '未知报错'}</div>
+                </div>
+              `).join("")}
+            </div>
+
+            <!-- 2. Editable Product Name & Description -->
+            <div class="border border-slate-200 rounded-xl p-3 space-y-2.5">
+              <div class="text-xs font-semibold text-slate-800">基础信息（模仿点进商品卡片编辑）</div>
+              <div>
+                <label class="block text-[11px] text-slate-500 mb-1">商品名称 (name)</label>
+                <input id="cardEditName" type="text" value="${(p.name || "").replace(/"/g, '&quot;')}" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-500 mb-1">商品描述 (description)</label>
+                <textarea id="cardEditDesc" rows="2" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500">${p.description || ""}</textarea>
+              </div>
+            </div>
+
+            <!-- 3. Category & Type + Live Schema Attributes -->
+            <div class="border border-slate-200 rounded-xl p-3 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-slate-800">类目与类型 (category: ${p.category_id} / type: ${p.type_id})</span>
+                <button id="btnLoadCategoryAttrs" class="text-[11px] font-semibold text-blue-600 hover:underline">拉取类目属性要求</button>
+              </div>
+              <div class="text-[11px] text-slate-600">当前类型：<span class="font-medium text-slate-900">${p.type_name}</span></div>
+              <select id="manualCategorySelect" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+                <option value="">-- 从官方类目树匹配 Top 5 中切换 --</option>
+                ${p.matchCandidates.map(c => `
+                  <option value="${c.type_id}" ${c.type_id === p.type_id ? 'selected' : ''}>
+                    [${c.score}%] ${c.type_name_zh} (${c.type_name_ru}) — type_id:${c.type_id}
+                  </option>
+                `).join("")}
+              </select>
+              ${schemaAttrs.length > 0 ? `
+                <div class="text-[10px] text-slate-500 bg-slate-50 p-2 rounded-lg">
+                  该类目官方必填属性：${schemaAttrs.filter(a => a.is_required).map(a => `${a.name}(${a.id})`).join("、") || "无额外必填"}
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- 4. Images Editor -->
+            <div class="border border-slate-200 rounded-xl p-3 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold text-slate-800">商品图片顺位 (${p.images.length} 张)</span>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                ${p.images.map((im, idx) => {
+                  const isUrl = im.startsWith("http");
+                  return `
+                    <div class="p-2 rounded-lg border ${idx === 0 ? 'border-blue-400 bg-blue-50/40' : 'border-slate-200'} flex flex-col gap-1.5">
+                      <div class="h-16 rounded bg-slate-100 overflow-hidden flex items-center justify-center">
+                        ${isUrl ? `<img src="${im}" alt="" class="w-full h-full object-contain" />` : `<span class="text-[10px] text-slate-500 px-1 truncate">${im}</span>`}
+                      </div>
+                      <div class="flex items-center justify-between gap-1">
+                        <span class="text-[10px] font-bold ${idx === 0 ? 'text-blue-700' : 'text-slate-500'}">${idx === 0 ? '主图 #1' : `图 #${idx + 1}`}</span>
+                        ${idx > 0 ? `<button data-img-idx="${idx}" class="btn-set-primary px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[10px] hover:bg-blue-50">设为主图</button>` : ''}
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+
+            <!-- 5. Card Attributes Editor (Highlighting Flagged attribute_id) -->
+            <div class="border border-slate-200 rounded-xl p-3 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold text-slate-800">商品卡片属性 (attributes)</span>
+                <button id="btnAddCardAttr" class="text-[11px] font-semibold text-blue-600 hover:underline">+ 新增/补全属性</button>
+              </div>
+              ${(!p.attributes || p.attributes.length === 0) ? `
+                <div class="text-[11px] text-slate-400 py-2">暂无同步到属性列表（点击上方「拉取类目属性要求」或「+ 新增/补全属性」）</div>
+              ` : `
+                <div class="space-y-1.5 max-h-48 overflow-y-auto scrollbar-thin pr-1">
+                  ${p.attributes.map((attr, idx) => {
+                    const isFlagged = flaggedAttrIds.has(attr.id);
+                    const isAspect = schemaAttrs.some(sa => sa.id === attr.id && sa.is_aspect);
+                    const valStr = (attr.values || []).map(v => v.value).join(", ");
+                    return `
+                      <div class="flex items-center gap-2 p-1.5 rounded-lg border ${isFlagged ? 'border-rose-300 bg-rose-50/50' : (isAspect ? 'border-blue-200 bg-blue-50/40' : 'border-slate-200 bg-slate-50/50')}">
+                        <div class="w-36 shrink-0 text-[11px] font-medium ${isFlagged ? 'text-rose-700' : 'text-slate-700'} truncate" title="ID: ${attr.id}">
+                          ${isFlagged ? '⚠ ' : ''}${isAspect ? '<span class="px-1 py-0.5 rounded bg-blue-100 text-blue-700 text-[9px] mr-1">变体</span>' : ''}${attr.name || `属性 #${attr.id}`}
+                        </div>
+                        <input data-attr-idx="${idx}" type="text" value="${valStr.replace(/"/g, '&quot;')}" class="card-attr-input flex-1 text-[11px] border border-slate-300 rounded px-2 py-1 bg-white" />
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              `}
+            </div>
+
+            <!-- 5.5 Preserved Price, VAT & Barcodes -->
+            <div class="border border-slate-200 rounded-xl p-3 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold text-slate-800">价格与基础字段（回传时完整保留，防止出现价格负数报错）</span>
+                <span class="text-[10px] text-slate-400 font-mono">VAT: ${p.vat || "0"} · ${p.currency_code || "RUB"}</span>
+              </div>
+              <div class="grid grid-cols-3 gap-2 text-[11px]">
+                <div><label class="text-slate-400">销售价 (price)</label><input id="cardPrice" type="text" value="${p.price || ''}" class="w-full border border-slate-300 rounded px-2 py-1 mt-0.5 font-mono" /></div>
+                <div><label class="text-slate-400">原价 (old_price)</label><input id="cardOldPrice" type="text" value="${p.old_price || ''}" class="w-full border border-slate-300 rounded px-2 py-1 mt-0.5 font-mono" /></div>
+                <div><label class="text-slate-400">条形码 (barcode)</label><input id="cardBarcode" type="text" value="${(p.barcodes && p.barcodes[0]) || ''}" class="w-full border border-slate-300 rounded px-2 py-1 mt-0.5 font-mono" /></div>
+              </div>
+            </div>
+
+            <!-- 6. Dimensions & Weight -->
+            <div class="border border-slate-200 rounded-xl p-3 space-y-2">
+              <div class="text-xs font-semibold text-slate-800">包装尺寸与重量</div>
+              <div class="grid grid-cols-4 gap-2 text-[11px]">
+                <div><label class="text-slate-400">长(mm)</label><input id="cardDimL" type="number" value="${p.dimensions.length_mm}" class="w-full border border-slate-300 rounded px-2 py-1 mt-0.5" /></div>
+                <div><label class="text-slate-400">宽(mm)</label><input id="cardDimW" type="number" value="${p.dimensions.width_mm}" class="w-full border border-slate-300 rounded px-2 py-1 mt-0.5" /></div>
+                <div><label class="text-slate-400">高(mm)</label><input id="cardDimH" type="number" value="${p.dimensions.height_mm}" class="w-full border border-slate-300 rounded px-2 py-1 mt-0.5" /></div>
+                <div><label class="text-slate-400">重(g)</label><input id="cardDimWeight" type="number" value="${p.dimensions.weight_g}" class="w-full border border-slate-300 rounded px-2 py-1 mt-0.5" /></div>
+              </div>
+            </div>
+          </div>
+        `;
+      } else if (state.activeTab === "diff") {
+        tabBody = `
+          <div class="space-y-3 text-xs">
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50">
+              <div class="font-semibold text-slate-700 mb-1">名称对比</div>
+              <div class="diff-old px-2 py-1 rounded text-[11px]">${orig.name}</div>
+              <div class="diff-new px-2 py-1 rounded text-[11px] mt-1">${p.name}</div>
+            </div>
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50">
+              <div class="font-semibold text-slate-700 mb-1">类目 / 类型对比</div>
+              <div class="diff-old px-2 py-1 rounded text-[11px]">cat:${orig.category_id} / type:${orig.type_id} (${orig.type_name})</div>
+              <div class="diff-new px-2 py-1 rounded text-[11px] mt-1">cat:${p.category_id} / type:${p.type_id} (${p.type_name})</div>
+            </div>
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50">
+              <div class="font-semibold text-slate-700 mb-1">尺寸重量对比</div>
+              <div class="diff-old px-2 py-1 rounded text-[11px]">${orig.dimensions.length_mm}×${orig.dimensions.width_mm}×${orig.dimensions.height_mm}mm / ${orig.dimensions.weight_g}g</div>
+              <div class="diff-new px-2 py-1 rounded text-[11px] mt-1">${p.dimensions.length_mm}×${p.dimensions.width_mm}×${p.dimensions.height_mm}mm / ${p.dimensions.weight_g}g</div>
+            </div>
+          </div>
+        `;
+      } else {
+        tabBody = itemLogs.length === 0 ? `
+          <div class="py-10 text-center text-xs text-slate-400">该商品卡片暂无修改记录。</div>
+        ` : `
+          <div class="space-y-2">
+            ${itemLogs.map(log => `
+              <div class="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 text-[11px]">
+                <div class="flex items-center justify-between text-slate-500">
+                  <span class="font-semibold text-slate-800">${log.actionType} · ${log.field}</span>
+                  <span class="font-mono text-[10px]">${log.timestamp} (${log.actor})</span>
+                </div>
+                <div class="mt-1 space-y-1">
+                  <div class="diff-old px-1.5 py-0.5 rounded break-all">旧: ${log.oldValue}</div>
+                  <div class="diff-new px-1.5 py-0.5 rounded break-all">新: ${log.newValue}</div>
+                </div>
+                <div class="text-slate-500 mt-1">依据：${log.reason}</div>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      }
+
+      panel.innerHTML = `
+        <div class="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-xs font-bold text-slate-900">${p.offer_id}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-medium ${stMeta.cls}">${stMeta.label}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${p.stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">
+                库存: ${p.stock}
+              </span>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button id="btnRevertSingle" class="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-50">回滚</button>
+            <button id="btnProposeSingle" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium">生成建议</button>
+            <button id="btnConfirmSingle" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">手动确认此修改</button>
+          </div>
+        </div>
+        <div class="px-4 pt-2 border-b border-slate-200 flex items-center gap-4 text-xs">
+          <button data-detail-tab="card" class="detail-tab-btn pb-2 font-medium border-b-2 transition ${state.activeTab === 'card' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'}">商品卡片编辑</button>
+          <button data-detail-tab="diff" class="detail-tab-btn pb-2 font-medium border-b-2 transition ${state.activeTab === 'diff' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'}">修改前后对比</button>
+          <button data-detail-tab="log" class="detail-tab-btn pb-2 font-medium border-b-2 transition ${state.activeTab === 'log' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'}">修改记录 (${itemLogs.length})</button>
+        </div>
+        <div class="p-4 overflow-y-auto flex-1 scrollbar-thin">
+          ${tabBody}
+        </div>
+      `;
+    }
+
+    function renderStoreControls() {
+      const select = document.getElementById("activeStoreSelect");
+      document.getElementById("storeCountBadge").textContent = state.stores.length;
+      document.getElementById("storeModalCount").textContent = state.stores.length;
+      if (state.stores.length === 0) {
+        select.innerHTML = `<option value="">未配置店铺 API</option>`;
+      } else {
+        select.innerHTML = state.stores.map(st => `
+          <option value="${st.id}" ${st.id === state.activeStoreId ? 'selected' : ''}>${st.storeName} (${st.clientId})</option>
+        `).join("");
+      }
+
+      const listEl = document.getElementById("storeListContainer");
+      if (state.stores.length === 0) {
+        listEl.innerHTML = `<div class="py-8 text-center text-slate-400">暂无已配置店铺，请在「添加单个 API」或「表格批量添加 API」中添加。</div>`;
+      } else {
+        listEl.innerHTML = state.stores.map(st => {
+          const masked = st.apiKey.length > 10 ? st.apiKey.slice(0, 8) + "****" + st.apiKey.slice(-4) : "****";
+          const isActive = st.id === state.activeStoreId;
+          return `
+            <div class="p-3 rounded-xl border ${isActive ? 'border-blue-400 bg-blue-50/40' : 'border-slate-200 bg-white'} flex items-center justify-between gap-2">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="font-bold text-slate-900">${st.storeName}</span>
+                  ${isActive ? '<span class="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px]">当前选中</span>' : ''}
+                </div>
+                <div class="text-[11px] text-slate-500 font-mono mt-0.5">Client ID: ${st.clientId} · Api-Key: ${masked} · 网关: ${st.gateway}</div>
+              </div>
+              <div class="flex items-center gap-1.5">
+                ${!isActive ? `<button data-select-store="${st.id}" class="btn-select-store px-2.5 py-1 rounded-lg border border-blue-300 text-blue-700 hover:bg-blue-50">切换</button>` : ''}
+                <button data-del-store="${st.id}" class="btn-del-store px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50">删除</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+    }
+
+    function renderCategoryTreeModal(query = "") {
+      const q = query.trim().toLowerCase();
+      document.getElementById("treeContainer").innerHTML = OZON_CATEGORY_TREE.map(root => `
+        <div class="border border-slate-200 rounded-xl overflow-hidden">
+          <div class="px-3.5 py-2.5 bg-slate-100 font-bold text-slate-800 flex items-center justify-between">
+            <span>📁 ${root.category_name_zh || root.category_name_ru}</span>
+            <span class="font-mono text-[11px] text-slate-500">ID: ${root.description_category_id}</span>
+          </div>
+          <div class="p-3 space-y-3 bg-white">
+            ${(root.children || []).map(sub => {
+              const filteredTypes = (sub.types || []).filter(t =>
+                !q || (t.type_name_zh || "").toLowerCase().includes(q) || (t.type_name_ru || "").toLowerCase().includes(q) || String(t.type_id).includes(q)
+              );
+              if (q && filteredTypes.length === 0) return "";
+              return `
+                <div class="border border-slate-100 rounded-lg p-2.5 bg-slate-50/60">
+                  <div class="font-semibold text-slate-700 flex items-center justify-between">
+                    <span>📂 ${sub.category_name_zh || sub.category_name_ru}</span>
+                    <span class="font-mono text-[10px] text-slate-400">cat_id: ${sub.description_category_id}</span>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2">
+                    ${filteredTypes.map(t => `
+                      <div class="p-2 rounded bg-white border border-slate-200 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="font-medium text-slate-800 truncate">${t.type_name_zh || t.type_name_ru}</div>
+                          <div class="text-[10px] text-slate-400 truncate">${t.type_name_ru || ""} · type:${t.type_id}</div>
+                        </div>
+                        ${state.selectedOfferId ? `<button data-pick-cat="${sub.description_category_id}" data-pick-type="${t.type_id}" data-pick-name="${(t.type_name_zh || t.type_name_ru).replace(/"/g, '')}" class="btn-pick-tree-cat shrink-0 px-2 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 text-[10px] font-semibold">选用</button>` : ''}
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderAuditModal() {
+      const container = document.getElementById("auditListContainer");
+      if (state.auditLogs.length === 0) {
+        container.innerHTML = `<div class="py-12 text-center text-slate-400">暂无修改记录。</div>`;
+        return;
+      }
+      container.innerHTML = state.auditLogs.map(log => `
+        <div class="p-3 rounded-xl border border-slate-200 bg-white flex flex-col gap-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="font-mono font-bold text-slate-900">${log.offerId}</span>
+              <span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-medium text-[10px]">${log.actionType}</span>
+              <span class="text-slate-500">字段: <code class="bg-slate-100 px-1 rounded">${log.field}</code></span>
+            </div>
+            <span class="font-mono text-[10px] text-slate-400">${log.timestamp} · ${log.actor}</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+            <div class="diff-old px-2 py-1 rounded break-all">旧: ${log.oldValue}</div>
+            <div class="diff-new px-2 py-1 rounded break-all">新: ${log.newValue}</div>
+          </div>
+          <div class="text-[11px] text-slate-500">依据：${log.reason}</div>
+        </div>
+      `).join("");
+    }
+
+    function renderProgress() {
+      const total = state.products.length;
+      const diagCount = state.products.filter(p => p.status !== "PENDING").length;
+      const inStockTotal = state.products.filter(p => p.stock > 0).length;
+      const inStockConf = state.products.filter(p => p.stock > 0 && (p.status === "CONFIRMED" || p.status === "PUSHED")).length;
+      const outStockTotal = state.products.filter(p => p.stock <= 0).length;
+      const outStockConf = state.products.filter(p => p.stock <= 0 && (p.status === "CONFIRMED" || p.status === "PUSHED")).length;
+      const pushedCount = state.products.filter(p => p.status === "PUSHED").length;
+      const confTotal = state.products.filter(p => p.status === "CONFIRMED" || p.status === "PUSHED").length;
+
+      const diagPct = total ? Math.round((diagCount / total) * 100) : 0;
+      const confPct = total ? Math.round((confTotal / total) * 100) : 0;
+      const pushPct = confTotal ? Math.round((pushedCount / confTotal) * 100) : state.progress.pushPct;
+
+      const bars = [
+        { title: "1. 同步在线错误进度", label: state.progress.syncLabel, pct: state.progress.syncPct, color: "bg-blue-600" },
+        { title: "2. 卡片诊断方案进度", label: `${diagCount} / ${total} 条 (${diagPct}%)`, pct: diagPct, color: "bg-slate-800" },
+        { title: "3. 人工确认进度 (有/无库存)", label: `有库存 ${inStockConf}/${inStockTotal} · 无库存 ${outStockConf}/${outStockTotal}`, pct: confPct, color: "bg-emerald-600" },
+        { title: "4. 批量回传 OZON 进度", label: state.progress.pushPct > 0 && pushedCount === 0 ? state.progress.pushLabel : `已回传 ${pushedCount} / 已确认 ${confTotal}`, pct: pushPct, color: "bg-indigo-600" }
+      ];
+
+      document.getElementById("progressGrid").innerHTML = bars.map(b => `
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="font-semibold text-slate-700">${b.title}</span>
+            <span class="text-slate-500 font-mono">${b.label}</span>
+          </div>
+          <div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div class="h-full ${b.color} transition-all duration-300" style="width: ${Math.min(100, Math.max(0, b.pct))}%"></div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderAll() {
+      renderStoreControls();
+      renderKPIs();
+      renderProgress();
+      renderFilterTabs();
+      renderProductTable();
+      renderDetailPanel();
+      if (window.lucide) window.lucide.createIcons();
+    }
+
+    // =========================================================================
+    // 5. Export Functions
+    // =========================================================================
+    function buildExportRows() {
+      const fixedRows = state.products.map(p => ({
+        "货号 (offer_id)": p.offer_id,
+        "库存数量": p.stock,
+        "库存分类": p.stock > 0 ? "有库存" : "无库存",
+        "处理状态": STATUS_META[p.status]?.label || p.status,
+        "卡片报错": (p.errors || []).map(e => e.message || e.code).join(" | "),
+        "修改后商品名称": p.name,
+        "类目ID (description_category_id)": p.category_id,
+        "类型ID (type_id)": p.type_id,
+        "类型名称": p.type_name,
+        "图片顺位": p.images.join(" | "),
+        "长_mm": p.dimensions.length_mm,
+        "宽_mm": p.dimensions.width_mm,
+        "高_mm": p.dimensions.height_mm,
+        "重_g": p.dimensions.weight_g,
+        "处理说明": p.fixSummary || ""
+      }));
+
+      const originalRows = state.products.map(p => {
+        const o = p.originalSnapshot;
+        return {
+          "货号 (offer_id)": o.offer_id,
+          "原始库存": o.stock,
+          "原始名称": o.name,
+          "原始类目ID": o.category_id,
+          "原始类型ID": o.type_id,
+          "原始图片": o.images.join(" | "),
+          "原始报错": (o.errors || []).map(e => e.message || e.code).join(" | ")
+        };
+      });
+
+      const logRows = state.auditLogs.map(l => ({
+        "日志ID": l.id,
+        "时间": l.timestamp,
+        "货号": l.offerId,
+        "操作人": l.actor,
+        "操作类型": l.actionType,
+        "字段": l.field,
+        "旧值": l.oldValue,
+        "新值": l.newValue,
+        "依据": l.reason
+      }));
+
+      return { fixedRows, originalRows, logRows };
+    }
+
+    function exportXlsx() {
+      if (!window.XLSX || state.products.length === 0) {
+        showToast(state.products.length === 0 ? "当前没有可导出的数据" : "XLSX 组件未就绪", "error");
+        return;
+      }
+      const { fixedRows, originalRows, logRows } = buildExportRows();
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(fixedRows), "1_修正后刊登表");
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(originalRows), "2_原始数据快照");
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(logRows.length ? logRows : [{ "提示": "暂无修改记录" }]), "3_可追溯修改记录");
+      XLSX.writeFile(wb, `OZON_在线错误修正表_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      showToast("已导出 Excel（含 3 个工作表）", "success");
+    }
+
+    function exportCsv() {
+      const { fixedRows } = buildExportRows();
+      if (fixedRows.length === 0) {
+        showToast("当前没有可导出的商品数据", "error");
+        return;
+      }
+      const headers = Object.keys(fixedRows[0]);
+      const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const lines = [headers.map(esc).join(","), ...fixedRows.map(r => headers.map(h => esc(r[h])).join(","))];
+      const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `OZON_在线错误修正表_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("已导出 CSV 文件", "success");
+    }
+
+    function exportJson() {
+      const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), products: state.products, audit_logs: state.auditLogs }, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `OZON_审计数据包_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("已导出 JSON 审计包", "success");
+    }
+
+    // =========================================================================
+    // 6. Store & OZON Seller API Integration
+    // =========================================================================
+    function showToast(msg, type = "info") {
+      const colors = { success: "bg-emerald-600 text-white", error: "bg-rose-600 text-white", info: "bg-slate-800 text-white" };
+      const el = document.createElement("div");
+      el.className = `px-3.5 py-2.5 rounded-xl shadow-lg text-xs font-medium pointer-events-auto transition ${colors[type] || colors.info}`;
+      el.textContent = msg;
+      document.getElementById("toastContainer").appendChild(el);
+      setTimeout(() => el.remove(), 3500);
+    }
+
+    function addOrUpdateStore(storeName, clientId, apiKey, gateway = "http://127.0.0.1:18080") {
+      const cleanName = String(storeName || "").trim();
+      const cleanCid = String(clientId || "").trim();
+      const cleanKey = String(apiKey || "").trim();
+      if (!cleanName || !cleanCid || !cleanKey) return false;
+      const existing = state.stores.find(x => x.clientId === cleanCid);
+      if (existing) {
+        existing.storeName = cleanName;
+        existing.apiKey = cleanKey;
+        existing.gateway = gateway;
+        state.activeStoreId = existing.id;
+      } else {
+        const id = "ST-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+        state.stores.push({ id, storeName: cleanName, clientId: cleanCid, apiKey: cleanKey, gateway });
+        state.activeStoreId = id;
+      }
+      saveStoresToStorage();
+      return true;
+    }
+
+    function switchApiModalTab(tab) {
+      state.activeApiTab = tab;
+      document.getElementById("apiTabSingle").classList.toggle("hidden", tab !== "single");
+      document.getElementById("apiTabBatch").classList.toggle("hidden", tab !== "batch");
+      document.getElementById("apiTabList").classList.toggle("hidden", tab !== "list");
+      document.querySelectorAll(".api-tab-btn").forEach(b => {
+        const active = b.dataset.apiTab === tab;
+        b.className = `api-tab-btn pb-2 border-b-2 transition ${active ? 'font-semibold border-blue-600 text-blue-600' : 'font-medium border-transparent text-slate-500 hover:text-slate-800'}`;
+      });
+    }
+
+    async function ensureCategoryAttrsLoaded(store, products) {
+      if (!store) return;
+      const pairs = new Map();
+      for (const p of products) {
+        if (p.category_id && p.type_id) {
+          const k = `${p.category_id}_${p.type_id}`;
+          if (!state.categoryAttrCache[k]) pairs.set(k, { cid: p.category_id, tid: p.type_id });
+        }
+      }
+      for (const [k, pair] of pairs.entries()) {
+        try {
+          const res = await ozonApiPost(store, "/v1/description-category/attribute", {
+            description_category_id: pair.cid,
+            type_id: pair.tid,
+            language: "ZH_HANS"
+          });
+          state.categoryAttrCache[k] = res?.result || [];
+        } catch (e) {
+          state.categoryAttrCache[k] = [];
+        }
+      }
+      // Enrich p.attributes with real attribute names from schema
+      for (const p of products) {
+        const schema = state.categoryAttrCache[`${p.category_id}_${p.type_id}`] || [];
+        const nameMap = new Map(schema.map(a => [a.id, a.name]));
+        if (Array.isArray(p.attributes)) {
+          for (const attr of p.attributes) {
+            if (!attr.name && nameMap.has(attr.id)) {
+              attr.name = nameMap.get(attr.id);
+            }
+          }
+        }
+      }
+    }
+
+    async function ozonApiPost(store, endpoint, payload) {
+      const gw = (store.gateway || "http://127.0.0.1:18080").replace(/\/$/, "");
+      const resp = await fetch(`${gw}${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Client-Id": store.clientId,
+          "Api-Key": store.apiKey
+        },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.message || `HTTP ${resp.status}`);
+      return data;
+    }
+
+    // =========================================================================
+    // 7. Event Listeners
+    // =========================================================================
+    document.addEventListener("DOMContentLoaded", () => {
+      loadStoresFromStorage();
+      initProducts([]);
+      renderAll();
+
+      // Store API Modal
+      document.getElementById("btnStoreApiModal").addEventListener("click", () => {
+        switchApiModalTab(state.activeApiTab);
+        document.getElementById("storeApiModal").classList.remove("hidden");
+      });
+      document.getElementById("closeStoreApiModal").addEventListener("click", () => {
+        document.getElementById("storeApiModal").classList.add("hidden");
+      });
+      document.getElementById("activeStoreSelect").addEventListener("change", e => {
+        state.activeStoreId = e.target.value;
+        saveStoresToStorage();
+        renderStoreControls();
+      });
+      document.querySelectorAll(".api-tab-btn").forEach(btn => {
+        btn.addEventListener("click", () => switchApiModalTab(btn.dataset.apiTab));
+      });
+      document.getElementById("btnUseLocalProxy").addEventListener("click", () => {
+        document.getElementById("inputApiGateway").value = "http://127.0.0.1:18080";
+        showToast("已填入 http://127.0.0.1:18080", "info");
+      });
+      document.getElementById("btnDownloadProxyScript").addEventListener("click", () => {
+        const pyCode = [
+          "import http.server, urllib.request, urllib.error",
+          "TARGET = 'https://api-seller.ozon.ru'",
+          "class OzonProxy(http.server.BaseHTTPRequestHandler):",
+          "    def _cors(self):",
+          "        self.send_header('Access-Control-Allow-Origin', '*')",
+          "        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')",
+          "        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Client-Id, Api-Key')",
+          "    def do_OPTIONS(self):",
+          "        self.send_response(204); self._cors(); self.end_headers()",
+          "    def do_POST(self):",
+          "        length = int(self.headers.get('Content-Length', 0))",
+          "        body = self.rfile.read(length)",
+          "        req = urllib.request.Request(TARGET + self.path, data=body, method='POST', headers={",
+          "            'Content-Type': 'application/json',",
+          "            'Client-Id': self.headers.get('Client-Id', ''),",
+          "            'Api-Key': self.headers.get('Api-Key', '')",
+          "        })",
+          "        try:",
+          "            with urllib.request.urlopen(req, timeout=30) as resp:",
+          "                data = resp.read()",
+          "                self.send_response(resp.status)",
+          "                self._cors(); self.send_header('Content-Type', 'application/json'); self.end_headers()",
+          "                self.wfile.write(data)",
+          "        except urllib.error.HTTPError as e:",
+          "            data = e.read()",
+          "            self.send_response(e.code)",
+          "            self._cors(); self.send_header('Content-Type', 'application/json'); self.end_headers()",
+          "            self.wfile.write(data)",
+          "if __name__ == '__main__':",
+          "    print('OZON CORS Proxy running at http://127.0.0.1:18080 ...')",
+          "    http.server.HTTPServer(('127.0.0.1', 18080), OzonProxy).serve_forever()"
+        ].join("\n");
+        const blob = new Blob([pyCode], { type: "text/x-python;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "ozon_proxy.py";
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast("已下载 ozon_proxy.py（端口 18080）", "success");
+      });
+
+      document.getElementById("btnAddSingleApi").addEventListener("click", () => {
+        const name = document.getElementById("inputStoreName").value;
+        const cid = document.getElementById("inputClientId").value;
+        const key = document.getElementById("inputApiKey").value;
+        const gw = document.getElementById("inputApiGateway").value || "http://127.0.0.1:18080";
+        if (!addOrUpdateStore(name, cid, key, gw)) {
+          showToast("请完整填写店铺名、Client ID 与 API 密钥", "error");
+          return;
+        }
+        document.getElementById("inputStoreName").value = "";
+        document.getElementById("inputClientId").value = "";
+        document.getElementById("inputApiKey").value = "";
+        switchApiModalTab("list");
+        renderStoreControls();
+        showToast(`已添加店铺 ${name.trim()}`, "success");
+      });
+
+      document.getElementById("btnDownloadApiTemplate").addEventListener("click", () => {
+        if (!window.XLSX) return;
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([{ "店铺名": "OZ-ATSP", "Client ID": "2871317", "API密钥": "4ab95a84-xxxx" }]), "店铺API批量模板");
+        XLSX.writeFile(wb, "OZON_店铺API批量导入模板.xlsx");
+      });
+
+      document.getElementById("btnImportBatchApi").addEventListener("click", async () => {
+        const fileEl = document.getElementById("fileApiBatchInput");
+        const pasteText = document.getElementById("textareaApiBatch").value.trim();
+        let count = 0;
+        if (fileEl.files && fileEl.files[0] && window.XLSX) {
+          const wb = XLSX.read(await fileEl.files[0].arrayBuffer());
+          for (const r of XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]])) {
+            if (addOrUpdateStore(r["店铺名"] || r["store_name"], r["Client ID"] || r["client_id"], r["API密钥"] || r["api_key"])) count++;
+          }
+          fileEl.value = "";
+        } else if (pasteText) {
+          for (const line of pasteText.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
+            const parts = line.split(/\t|,/).map(x => x.trim());
+            if (parts.length >= 3 && parts[0] !== "店铺名" && addOrUpdateStore(parts[0], parts[1], parts[2])) count++;
+          }
+          document.getElementById("textareaApiBatch").value = "";
+        }
+        if (count > 0) {
+          switchApiModalTab("list");
+          renderStoreControls();
+          showToast(`成功批量导入 ${count} 个店铺 API`, "success");
+        } else {
+          showToast("未识别到有效行（表头：店铺名 / Client ID / API密钥）", "error");
+        }
+      });
+
+      document.getElementById("storeListContainer").addEventListener("click", e => {
+        const selBtn = e.target.closest(".btn-select-store");
+        if (selBtn) {
+          state.activeStoreId = selBtn.dataset.selectStore;
+          saveStoresToStorage();
+          renderStoreControls();
+          return;
+        }
+        const delBtn = e.target.closest(".btn-del-store");
+        if (delBtn) {
+          state.stores = state.stores.filter(s => s.id !== delBtn.dataset.delStore);
+          if (state.activeStoreId === delBtn.dataset.delStore) state.activeStoreId = state.stores[0]?.id || "";
+          saveStoresToStorage();
+          renderStoreControls();
+        }
+      });
+
+      // Live Paginated Sync of Online Errored Products + Stocks + Card Attributes
+      document.getElementById("btnSyncErrors").addEventListener("click", async () => {
+        const store = state.stores.find(s => s.id === state.activeStoreId);
+        if (!store) {
+          showToast("请先添加并选择店铺 API", "error");
+          switchApiModalTab("single");
+          document.getElementById("storeApiModal").classList.remove("hidden");
+          return;
+        }
+        const scope = document.getElementById("syncScopeSelect").value;
+        const visibility = scope === "VALIDATION_STATE_FAIL" ? "VALIDATION_STATE_FAIL" : "ALL";
+        showToast(`正在分页拉取 ${store.storeName} 的在线错误商品与库存...`, "info");
+
+        try {
+          // 1. Paginate /v3/product/list
+          let allListItems = [];
+          let lastId = "";
+          for (let page = 0; page < 15; page++) {
+            const listRes = await ozonApiPost(store, "/v3/product/list", {
+              filter: { visibility },
+              last_id: lastId,
+              limit: 100
+            });
+            const batch = listRes?.result?.items || [];
+            allListItems = allListItems.concat(batch);
+            lastId = listRes?.result?.last_id || "";
+            if (!lastId || batch.length < 100) break;
+          }
+
+          if (allListItems.length === 0) {
+            initProducts([]);
+            renderAll();
+            showToast(`店铺 ${store.storeName} 当前无「错误」状态商品`, "info");
+            return;
+          }
+
+          // 2. Fetch /v3/product/info/list + /v4/product/info/attributes + /v4/product/info/stocks in chunks of 100
+          const erroredProducts = [];
+          for (let i = 0; i < allListItems.length; i += 100) {
+            state.progress.syncPct = Math.round(((i + Math.min(100, allListItems.length - i)) / allListItems.length) * 100);
+            state.progress.syncLabel = `拉取卡片 ${Math.min(i + 100, allListItems.length)} / ${allListItems.length}`;
+            renderProgress();
+            const chunkIds = allListItems.slice(i, i + 100).map(x => x.product_id);
+            const [infoRes, attrRes, stockRes] = await Promise.all([
+              ozonApiPost(store, "/v3/product/info/list", { product_id: chunkIds }),
+              ozonApiPost(store, "/v4/product/info/attributes", { filter: { product_id: chunkIds }, limit: 100 }).catch(() => ({ result: [] })),
+              ozonApiPost(store, "/v4/product/info/stocks", { filter: { product_id: chunkIds }, limit: 100 }).catch(() => ({ items: [] }))
+            ]);
+
+            const infoItems = infoRes?.items || infoRes?.result?.items || [];
+            const attrMap = new Map((attrRes?.result || []).map(a => [a.id, a]));
+            const stockMap = new Map();
+            for (const sItem of (stockRes?.items || stockRes?.result?.items || [])) {
+              const total = (sItem.stocks || []).reduce((sum, st) => sum + Math.max(0, (st.present || 0) - (st.reserved || 0)), 0);
+              stockMap.set(sItem.product_id, total);
+            }
+
+            for (const it of infoItems) {
+              const errs = it.errors || [];
+              const isFailed = errs.length > 0 || it.statuses?.status === "failed" || it.statuses?.status_failed;
+              if (scope === "ALL_WITH_ERRORS" && !isFailed) continue;
+
+              const cardAttr = attrMap.get(it.id) || {};
+              const stockQty = stockMap.has(it.id) ? stockMap.get(it.id) : (it.stocks?.has_stock ? 1 : 0);
+              const imgs = (it.images && it.images.length) ? it.images : (it.primary_image ? [it.primary_image] : []);
+              const descAttr = (cardAttr.attributes || []).find(a => a.id === 4191);
+              const descText = descAttr?.values?.[0]?.value || it.description || "";
+
+              erroredProducts.push({
+                offer_id: it.offer_id || String(it.id),
+                product_id: it.id,
+                stock: stockQty,
+                price: it.price || "0",
+                old_price: it.old_price || "0",
+                min_price: it.min_price || "",
+                currency_code: it.currency_code || "RUB",
+                vat: it.vat || "0",
+                barcodes: it.barcodes || (it.barcode ? [it.barcode] : []),
+                dimension_unit: cardAttr.dimension_unit || "mm",
+                weight_unit: cardAttr.weight_unit || "g",
+                name: it.name || it.offer_id,
+                description: descText,
+                errors: errs.length > 0 ? errs : [{ code: "validation_failed", message: it.statuses?.status_description || "商品卡片存在待修正错误" }],
+                category_id: it.description_category_id || cardAttr.description_category_id || 0,
+                type_id: it.type_id || cardAttr.type_id || 0,
+                type_name: `type_id:${it.type_id || cardAttr.type_id || "-"}`,
+                images: imgs,
+                attributes: cardAttr.attributes || [],
+                dimensions: {
+                  length_mm: cardAttr.depth || 200,
+                  width_mm: cardAttr.width || 150,
+                  height_mm: cardAttr.height || 50,
+                  weight_g: cardAttr.weight || 500
+                }
+              });
+            }
+          }
+
+          await ensureCategoryAttrsLoaded(store, erroredProducts);
+          initProducts(erroredProducts);
+          const badge = document.getElementById("syncBadge");
+          badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200";
+          badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>已同步 ${store.storeName} · ${erroredProducts.length} 条报错`;
+          showToast(`同步完成：共发现 ${erroredProducts.length} 个报错商品（有库存 ${erroredProducts.filter(x => x.stock > 0).length} 个）`, "success");
+          renderAll();
+        } catch (err) {
+          showToast(`同步失败：${err.message}（请确认本地代理 ozon_proxy.py 已在 18080 端口运行）`, "error");
+        }
+      });
+
+      // Sync Official Category Tree
+      document.getElementById("btnSyncTree").addEventListener("click", async () => {
+        const store = state.stores.find(s => s.id === state.activeStoreId);
+        if (store) {
+          try {
+            const treeRes = await ozonApiPost(store, "/v1/description-category/tree", { language: "ZH_HANS" });
+            if (Array.isArray(treeRes?.result) && treeRes.result.length > 0) {
+              const converted = [];
+              for (const r of treeRes.result) {
+                const children = [];
+                for (const c of (r.children || [])) {
+                  const types = (c.children || []).filter(x => x.type_id).map(t => ({
+                    type_id: t.type_id,
+                    type_name_ru: t.type_name || "",
+                    type_name_zh: t.type_name || "",
+                    keywords: String(t.type_name || "").split(/[\s,/]+/).filter(Boolean)
+                  }));
+                  if (types.length > 0) {
+                    children.push({ description_category_id: c.description_category_id, category_name_ru: c.category_name || "", category_name_zh: c.category_name || "", types });
+                  }
+                }
+                if (children.length > 0) converted.push({ description_category_id: r.description_category_id, category_name_ru: r.category_name || "", category_name_zh: r.category_name || "", children });
+              }
+              if (converted.length > 0) {
+                OZON_CATEGORY_TREE = converted;
+                state.products.forEach(p => { p.matchCandidates = computeCategoryMatches(p); });
+                showToast("已从 OZON API 同步最新官方类目树", "success");
+              }
+            }
+          } catch (e) {}
+        }
+        renderCategoryTreeModal("");
+        document.getElementById("treeModal").classList.remove("hidden");
+      });
+
+      document.getElementById("closeTreeModal").addEventListener("click", () => document.getElementById("treeModal").classList.add("hidden"));
+      document.getElementById("treeSearchInput").addEventListener("input", e => renderCategoryTreeModal(e.target.value));
+      document.getElementById("treeContainer").addEventListener("click", e => {
+        const btn = e.target.closest(".btn-pick-tree-cat");
+        if (!btn) return;
+        const p = state.products.find(x => x.offer_id === state.selectedOfferId);
+        if (!p) return;
+        const cid = Number(btn.dataset.pickCat);
+        const tid = Number(btn.dataset.pickType);
+        const tname = btn.dataset.pickName;
+        addAuditLog(p.offer_id, "人工选用类目", "category / type", `${p.type_name} (${p.type_id})`, `${tname} (${tid})`, "从官方类目树手动选定");
+        p.category_id = cid;
+        p.type_id = tid;
+        p.type_name = tname;
+        if (p.status === "PENDING") p.status = "PROPOSED";
+        document.getElementById("treeModal").classList.add("hidden");
+        renderAll();
+        showToast(`已将 ${p.offer_id} 类目切换为 ${tname}`, "success");
+      });
+
+      // Audit & Import Modals
+      document.getElementById("btnAuditModal").addEventListener("click", () => {
+        renderAuditModal();
+        document.getElementById("auditModal").classList.remove("hidden");
+      });
+      document.getElementById("closeAuditModal").addEventListener("click", () => document.getElementById("auditModal").classList.add("hidden"));
+      document.getElementById("btnImportModal").addEventListener("click", () => document.getElementById("importModal").classList.remove("hidden"));
+      document.getElementById("closeImportModal").addEventListener("click", () => document.getElementById("importModal").classList.add("hidden"));
+      document.getElementById("cancelImportBtn").addEventListener("click", () => document.getElementById("importModal").classList.add("hidden"));
+
+      document.getElementById("confirmImportBtn").addEventListener("click", async () => {
+        const fileInput = document.getElementById("fileImportInput");
+        const jsonText = document.getElementById("jsonImportTextarea").value.trim();
+        let imported = [];
+        if (fileInput.files && fileInput.files[0] && window.XLSX) {
+          const wb = XLSX.read(await fileInput.files[0].arrayBuffer());
+          for (const r of XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]])) {
+            const offerId = r["货号"] || r["offer_id"] || `IMP-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+            const stockVal = Number(r["库存"] ?? r["在我的仓库里"] ?? r["stock"] ?? 0) || 0;
+            const errMsg = r["错误说明"] || r["缺陷描述"] || r["error_message"] || "商品卡片存在错误";
+            imported.push({
+              offer_id: String(offerId),
+              stock: stockVal,
+              name: r["商品名称"] || r["name"] || String(offerId),
+              description: r["商品描述"] || r["description"] || "",
+              errors: [{ code: "imported_error", message: String(errMsg) }],
+              category_id: Number(r["category_id"] || 17028755),
+              type_id: Number(r["type_id"] || 96101),
+              type_name: r["type_name"] || "待核对类型",
+              images: r["images"] ? String(r["images"]).split("|").map(x => x.trim()) : ["主图-1", "附图-2"],
+              attributes: [],
+              dimensions: { length_mm: 200, width_mm: 150, height_mm: 50, weight_g: 500 }
+            });
+          }
+          fileInput.value = "";
+        } else if (jsonText) {
+          try {
+            const arr = JSON.parse(jsonText);
+            for (const r of (Array.isArray(arr) ? arr : [arr])) {
+              imported.push({
+                offer_id: r.offer_id || "IMP-ITEM",
+                stock: Number(r.stock || 0),
+                name: r.name || r.offer_id,
+                description: r.description || "",
+                errors: r.errors || [{ code: "api_error", message: r.error_message || "待修正" }],
+                category_id: r.category_id || 0,
+                type_id: r.type_id || 0,
+                type_name: r.type_name || `type_id:${r.type_id || "-"}`,
+                images: r.images || [],
+                attributes: r.attributes || [],
+                dimensions: r.dimensions || { length_mm: 200, width_mm: 150, height_mm: 50, weight_g: 500 }
+              });
+            }
+          } catch (e) {
+            showToast("JSON 格式有误", "error");
+            return;
+          }
+        }
+        if (imported.length > 0) {
+          initProducts(imported.concat(state.products.map(x => x.originalSnapshot)));
+          document.getElementById("importModal").classList.add("hidden");
+          renderAll();
+          showToast(`成功导入 ${imported.length} 条商品数据`, "success");
+        }
+      });
+
+      // Batch Brand -> Нет бренда
+      document.getElementById("btnBatchBrandFix").addEventListener("click", () => {
+        let count = 0;
+        for (const p of state.products) {
+          if (Array.isArray(p.attributes)) {
+            const brandAttr = p.attributes.find(a => a.id === 85 || /бренд|品牌/i.test(a.name || ""));
+            if (brandAttr && (!brandAttr.values?.[0]?.value || p.errorTargets.includes("BRAND"))) {
+              const oldV = (brandAttr.values || []).map(v => v.value).join(", ");
+              brandAttr.values = [{ value: "Нет бренда" }];
+              if (p.status === "PENDING") p.status = "PROPOSED";
+              addAuditLog(p.offer_id, "批量改无品牌", `attr:${brandAttr.id}`, oldV || "(空)", "Нет бренда", "批量设为无品牌，避免缺少品牌认证文件");
+              count++;
+            }
+          }
+        }
+        renderAll();
+        showToast(`已将 ${count} 个商品的品牌设为「Нет бренда」`, count > 0 ? "success" : "info");
+      });
+
+      // Batch Price Fix
+      document.getElementById("btnBatchPriceFix").addEventListener("click", () => {
+        let count = 0;
+        for (const p of state.products) {
+          if (Number(p.price) <= 0 || p.errorTargets.includes("PRICE")) {
+            const oldP = p.price;
+            p.price = Number(p.old_price) > 0 ? String(p.old_price) : "100";
+            if (p.status === "PENDING") p.status = "PROPOSED";
+            addAuditLog(p.offer_id, "批量校准价格", "price", oldP, p.price, "批量修正负数或零价格");
+            count++;
+          }
+        }
+        renderAll();
+        showToast(`已校准 ${count} 个商品的异常价格`, count > 0 ? "success" : "info");
+      });
+
+      // Batch Dedupe Variant (100 + tail before @ for Quantity & 型号名称)
+      document.getElementById("btnBatchDedupeVariant").addEventListener("click", async () => {
+        const store = state.stores.find(s => s.id === state.activeStoreId);
+        const dupes = state.products.filter(p => p.errorTargets.includes("DUPLICATE_MERGE"));
+        if (dupes.length === 0) {
+          showToast("当前列表中没有识别到报重商品", "info");
+          return;
+        }
+        if (store) {
+          showToast(`正在核对 ${dupes.length} 条报重商品的类目变体属性...`, "info");
+          await ensureCategoryAttrsLoaded(store, dupes);
+        }
+        let count = 0;
+        for (const p of dupes) {
+          const parts = applyDuplicateVariantRule(p, "批量变体去重");
+          if (parts.length > 0) {
+            if (p.status === "PENDING" || p.status === "CONFIRMED") p.status = "PROPOSED";
+            p.fixSummary = `去重变体: ${parts.join(" · ")}`;
+            count++;
+          }
+        }
+        renderAll();
+        showToast(`已按「100+尾数」规则处理 ${count} 条报重商品（共 ${dupes.length} 条报重，请手动确认后回传）`, "success");
+      });
+
+      // Batch Description Fix
+      document.getElementById("btnBatchDescFix").addEventListener("click", () => {
+        let count = 0;
+        for (const p of state.products) {
+          if (p.errorTargets.includes("DESCRIPTION") && fixDescriptionToRussian(p, "批量规范简介")) {
+            if (p.status === "PENDING") p.status = "PROPOSED";
+            p.fixSummary = "已规范俄文商品简介";
+            count++;
+          }
+        }
+        renderAll();
+        showToast(`已规范化 ${count} 个商品的俄文简介`, count > 0 ? "success" : "info");
+      });
+
+      // Step 1: Generate Proposals (Do NOT auto-confirm)
+      document.getElementById("btnBatchFix").addEventListener("click", () => {
+        let count = 0;
+        for (const p of state.products) {
+          if (p.status === "PENDING") {
+            generateCardProposal(p, "批量卡片诊断");
+            count++;
+          }
+        }
+        renderAll();
+        showToast(`已为 ${count} 条商品生成修改方案，请区分有/无库存手动确认`, "info");
+      });
+
+      // Step 2A / 2B: Manual Confirmation separated by In-Stock vs Out-of-Stock
+      document.getElementById("btnConfirmInStock").addEventListener("click", () => {
+        let count = 0;
+        for (const p of state.products) {
+          if (p.stock > 0 && (p.status === "PROPOSED" || p.status === "PENDING") && !p.hasProhibited) {
+            if (p.status === "PENDING") generateCardProposal(p, "有库存确认前诊断");
+            p.status = "CONFIRMED";
+            addAuditLog(p.offer_id, "人工批量确认", "确认状态(有库存)", "PROPOSED", "CONFIRMED", `人工确认有库存商品 (${p.stock}件) 修改方案`);
+            count++;
+          }
+        }
+        renderAll();
+        showToast(`已手动确认 ${count} 条「有库存」商品修改`, "success");
+      });
+
+      document.getElementById("btnConfirmOutStock").addEventListener("click", () => {
+        let count = 0;
+        for (const p of state.products) {
+          if (p.stock <= 0 && (p.status === "PROPOSED" || p.status === "PENDING") && !p.hasProhibited) {
+            if (p.status === "PENDING") generateCardProposal(p, "无库存确认前诊断");
+            p.status = "CONFIRMED";
+            addAuditLog(p.offer_id, "人工批量确认", "确认状态(无库存)", "PROPOSED", "CONFIRMED", "人工确认无库存商品修改方案");
+            count++;
+          }
+        }
+        renderAll();
+        showToast(`已手动确认 ${count} 条「无库存」商品修改`, "success");
+      });
+
+      // Step 3: Push Confirmed Items to OZON API
+      document.getElementById("btnPushOzon").addEventListener("click", async () => {
+        const store = state.stores.find(s => s.id === state.activeStoreId);
+        const confirmed = state.products.filter(p => p.status === "CONFIRMED");
+        if (!store) {
+          showToast("请先选择店铺 API", "error");
+          return;
+        }
+        if (confirmed.length === 0) {
+          showToast("请先手动确认至少 1 条商品修改方案", "error");
+          return;
+        }
+        try {
+          let pushedTotal = 0;
+          for (let i = 0; i < confirmed.length; i += 50) {
+            const batch = confirmed.slice(i, i + 50);
+            state.progress.pushPct = Math.round(((i + batch.length) / confirmed.length) * 100);
+            state.progress.pushLabel = `回传中 ${i + batch.length} / ${confirmed.length}`;
+            renderProgress();
+
+            const res = await ozonApiPost(store, "/v3/product/import", {
+              items: batch.map(p => {
+                const payloadItem = {
+                  offer_id: p.offer_id,
+                  name: p.name,
+                  description_category_id: p.category_id,
+                  type_id: p.type_id,
+                  price: String(Number(p.price) > 0 ? p.price : (Number(p.old_price) > 0 ? p.old_price : "100")),
+                  currency_code: p.currency_code || "RUB",
+                  vat: p.vat || "0",
+                  images: p.images,
+                  attributes: p.attributes,
+                  depth: p.dimensions.length_mm,
+                  width: p.dimensions.width_mm,
+                  height: p.dimensions.height_mm,
+                  weight: p.dimensions.weight_g,
+                  dimension_unit: p.dimension_unit || "mm",
+                  weight_unit: p.weight_unit || "g"
+                };
+                if (Number(p.old_price) > 0) payloadItem.old_price = String(p.old_price);
+                if (p.barcodes && p.barcodes.length > 0) payloadItem.barcode = String(p.barcodes[0]);
+                return payloadItem;
+              })
+            });
+            const taskId = res?.result?.task_id || "OK";
+            batch.forEach(p => {
+              p.status = "PUSHED";
+              pushedTotal++;
+              addAuditLog(p.offer_id, "API 回传(保留原卡片)", "POST /v3/product/import", "CONFIRMED", `PUSHED (${taskId})`, `保留原价格/条码/未改属性并推送至 ${store.storeName}`);
+            });
+          }
+          renderAll();
+          showToast(`成功回传 ${pushedTotal} 条已确认商品至 OZON（完整保留原卡片属性与价格）`, "success");
+        } catch (err) {
+          showToast(`回传失败：${err.message}`, "error");
+        }
+      });
+
+      // Reset & Export
+      document.getElementById("btnResetAll").addEventListener("click", () => {
+        state.auditLogs = [];
+        initProducts([]);
+        renderAll();
+        showToast("已清空工作台", "info");
+      });
+      const exportDropdown = document.getElementById("exportDropdown");
+      document.getElementById("btnExportMenu").addEventListener("click", e => { e.stopPropagation(); exportDropdown.classList.toggle("hidden"); });
+      document.addEventListener("click", () => exportDropdown.classList.add("hidden"));
+      document.getElementById("btnExportXlsx").addEventListener("click", exportXlsx);
+      document.getElementById("btnExportCsv").addEventListener("click", exportCsv);
+      document.getElementById("btnExportJson").addEventListener("click", exportJson);
+
+      // Filters
+      document.getElementById("stockFilterGroup").addEventListener("click", e => {
+        const btn = e.target.closest(".stock-tab-btn");
+        if (!btn) return;
+        state.filterStock = btn.dataset.stock;
+        renderAll();
+      });
+      document.getElementById("categoryFilterTabs").addEventListener("click", e => {
+        const btn = e.target.closest(".cat-tab-btn");
+        if (!btn) return;
+        state.filterCategory = btn.dataset.cat;
+        renderAll();
+      });
+      document.getElementById("statusFilter").addEventListener("change", e => {
+        state.filterStatus = e.target.value;
+        renderAll();
+      });
+      document.getElementById("searchInput").addEventListener("input", e => {
+        state.searchQuery = e.target.value;
+        renderProductTable();
+      });
+
+      // Row Selection
+      document.getElementById("productTableBody").addEventListener("click", e => {
+        const row = e.target.closest(".product-row");
+        if (!row) return;
+        state.selectedOfferId = row.dataset.offerId;
+        renderProductTable();
+        renderDetailPanel();
+        if (window.lucide) window.lucide.createIcons();
+      });
+
+      // Card Editor Interactions
+      document.getElementById("detailPanel").addEventListener("click", async e => {
+        const p = state.products.find(x => x.offer_id === state.selectedOfferId);
+        if (!p) return;
+
+        const tabBtn = e.target.closest(".detail-tab-btn");
+        if (tabBtn) {
+          state.activeTab = tabBtn.dataset.detailTab;
+          renderDetailPanel();
+          return;
+        }
+        if (e.target.closest("#btnProposeSingle")) {
+          generateCardProposal(p, "单卡诊断");
+          renderAll();
+          return;
+        }
+        if (e.target.closest("#btnConfirmSingle")) {
+          p.status = "CONFIRMED";
+          addAuditLog(p.offer_id, "人工单卡确认", "状态", "待确认", "CONFIRMED", `手动确认商品卡片修改（库存: ${p.stock}）`);
+          renderAll();
+          showToast(`已手动确认 ${p.offer_id} 的卡片修改`, "success");
+          return;
+        }
+        if (e.target.closest("#btnRevertSingle")) {
+          revertProductToOriginal(p.offer_id);
+          return;
+        }
+        const setPrimaryBtn = e.target.closest(".btn-set-primary");
+        if (setPrimaryBtn) {
+          const idx = Number(setPrimaryBtn.dataset.imgIdx);
+          const chosen = p.images.splice(idx, 1)[0];
+          p.images.unshift(chosen);
+          addAuditLog(p.offer_id, "卡片图片调整", "images[0]", "旧主图", chosen, "手动调整主图顺位");
+          renderAll();
+          return;
+        }
+        if (e.target.closest("#btnAddCardAttr")) {
+          if (!Array.isArray(p.attributes)) p.attributes = [];
+          p.attributes.push({ id: 9048, name: "补充属性/规格", values: [{ value: p.offer_id.split("@")[0] }] });
+          addAuditLog(p.offer_id, "人工补全属性", "attributes", "-", "补充属性/规格", "卡片内手动新增属性");
+          renderAll();
+          return;
+        }
+        if (e.target.closest("#btnLoadCategoryAttrs")) {
+          const store = state.stores.find(s => s.id === state.activeStoreId);
+          if (!store) {
+            showToast("请先配置店铺 API", "error");
+            return;
+          }
+          try {
+            const res = await ozonApiPost(store, "/v1/description-category/attribute", {
+              description_category_id: p.category_id,
+              type_id: p.type_id,
+              language: "ZH_HANS"
+            });
+            state.categoryAttrCache[`${p.category_id}_${p.type_id}`] = res?.result || [];
+            renderDetailPanel();
+            showToast("已拉取该类目官方属性要求", "success");
+          } catch (err) {
+            showToast(`拉取属性失败：${err.message}`, "error");
+          }
+        }
+      });
+
+      document.getElementById("detailPanel").addEventListener("change", e => {
+        const p = state.products.find(x => x.offer_id === state.selectedOfferId);
+        if (!p) return;
+        if (e.target.id === "cardEditName") {
+          addAuditLog(p.offer_id, "卡片编辑", "name", p.name, e.target.value, "手动修改商品名称");
+          p.name = e.target.value;
+          renderProductTable();
+        } else if (e.target.id === "cardEditDesc") {
+          p.description = e.target.value;
+        } else if (e.target.id === "manualCategorySelect" && e.target.value) {
+          const tid = Number(e.target.value);
+          const cand = p.matchCandidates.find(c => c.type_id === tid);
+          if (cand) {
+            addAuditLog(p.offer_id, "卡片编辑", "type_id", p.type_id, cand.type_id, "手动切换类目");
+            p.category_id = cand.description_category_id;
+            p.type_id = cand.type_id;
+            p.type_name = `${cand.type_name_ru} (${cand.type_name_zh})`;
+            renderAll();
+          }
+        } else if (e.target.classList.contains("card-attr-input")) {
+          const idx = Number(e.target.dataset.attrIdx);
+          if (p.attributes[idx]) {
+            const oldV = (p.attributes[idx].values || []).map(v => v.value).join(", ");
+            p.attributes[idx].values = [{ value: e.target.value }];
+            addAuditLog(p.offer_id, "卡片属性编辑", `attr:${p.attributes[idx].id}`, oldV, e.target.value, "手动修改卡片属性值");
+          }
+        } else if (e.target.id === "cardPrice") {
+          addAuditLog(p.offer_id, "卡片编辑", "price", p.price, e.target.value, "手动修改销售价");
+          p.price = e.target.value;
+        } else if (e.target.id === "cardOldPrice") {
+          p.old_price = e.target.value;
+        } else if (e.target.id === "cardBarcode") {
+          p.barcodes = e.target.value ? [e.target.value] : [];
+        } else if (["cardDimL", "cardDimW", "cardDimH", "cardDimWeight"].includes(e.target.id)) {
+          p.dimensions.length_mm = Number(document.getElementById("cardDimL").value) || 0;
+          p.dimensions.width_mm = Number(document.getElementById("cardDimW").value) || 0;
+          p.dimensions.height_mm = Number(document.getElementById("cardDimH").value) || 0;
+          p.dimensions.weight_g = Number(document.getElementById("cardDimWeight").value) || 0;
+        }
+      });
+    });
+  </script>
+</body>
+</html>
