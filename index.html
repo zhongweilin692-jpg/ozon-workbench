@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.30 · 2026-12-16 01:50</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.31 · 2026-12-16 02:10</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -431,7 +431,9 @@
           for (const t of (sub.types || [])) {
             const ruName = t.type_name_ru || "";
             const ruNorm = normalizeRuText(ruName);
-            const leafHeadTokens = extractRuTokens(ruName);
+            const leafSplit = splitRuHeadAndModifier(ruName);
+            const leafHeadTokens = extractRuTokens(leafSplit.head || ruName);
+            const leafModTokens = extractRuTokens(leafSplit.modifier || "");
             const kwSet = new Set();
             for (const lt of leafHeadTokens) kwSet.add(lt);
             for (const k of (t.keywords || [])) {
@@ -449,7 +451,9 @@
               keywords: Array.from(kwSet),
               _ruNorm: ruNorm,
               _catRuNorm: catRuNorm,
+              _rootRuNorm: normalizeRuText(root.category_name_ru || rootName),
               _headTokens: leafHeadTokens,
+              _modTokens: leafModTokens,
               fullPath: `${rootName} > ${catZh} > ${t.type_name_zh || ruName}`
             };
             const idx = leaves.length;
@@ -778,7 +782,9 @@
         const leaf = leaves[idx];
         const ruName = leaf._ruNorm;
         const ruCat = leaf._catRuNorm;
+        const ruRoot = leaf._rootRuNorm || "";
         const leafHeadTokens = leaf._headTokens;
+        const leafModTokens = leaf._modTokens || [];
         const kwList = leaf.keywords;
 
         let rawScore = 0;
@@ -788,10 +794,10 @@
           rawScore += 75;
           matchedKeywords.push(`主词:${leaf.type_name_ru}`);
         } else if (ruName.length >= 4 && titleNorm.includes(ruName)) {
-          rawScore += 42;
+          rawScore += 50;
           matchedKeywords.push(leaf.type_name_ru);
         } else if (ruName.length >= 4 && descNorm.includes(ruName)) {
-          rawScore += 24;
+          rawScore += 28;
           matchedKeywords.push(leaf.type_name_ru);
         }
 
@@ -803,7 +809,7 @@
             headHits++;
             matchedKeywords.push(`主词:${lt}`);
           } else if (lt.length >= 4 && headStems.has(lStem)) {
-            rawScore += 32;
+            rawScore += 34;
             headHits++;
             matchedKeywords.push(`主词:${lt}`);
           } else if (lt.length >= 4 && headSynStems.has(lStem)) {
@@ -813,42 +819,67 @@
           }
         }
 
+        // Critical: Verify leaf's own modifier (words after "для/с", e.g., "пульта" vs "велосипеда")!
+        if (leafModTokens.length > 0) {
+          let modMatched = 0;
+          let modMismatched = 0;
+          for (const lm of leafModTokens) {
+            const lmStem = lm.length >= 4 ? lm.slice(0, 5) : lm;
+            const inTitleOrDesc = titleNorm.includes(lm) || descNorm.includes(lm) || modStems.has(lmStem) || descStems.has(lmStem) || headStems.has(lmStem);
+            if (inTitleOrDesc) {
+              modMatched++;
+              rawScore += 38;
+              matchedKeywords.push(`用途:${lm}`);
+            } else {
+              modMismatched++;
+            }
+          }
+          // Heavy penalty if leaf specifies "для <X>" (e.g. "для пульта") that does NOT appear in product title/desc at all!
+          if (modMatched === 0 && modMismatched > 0) {
+            rawScore -= 48;
+          }
+        }
+
         for (const kw of kwList) {
           const kStem = kw.slice(0, 5);
           if (headNorm.includes(kw)) {
-            rawScore += 18;
+            rawScore += 14;
             matchedKeywords.push(kw);
           } else if (descNorm.includes(kw)) {
-            rawScore += 10;
+            rawScore += 9;
             matchedKeywords.push(kw);
           } else if (kw.length >= 4) {
-            if (descStems.has(kStem)) {
+            if (modStems.has(kStem)) {
+              rawScore += (headHits > 0 ? 18 : 5);
+            } else if (descStems.has(kStem)) {
               rawScore += 6;
-            } else if (modStems.has(kStem) && headHits === 0) {
-              rawScore += 4;
             }
           }
         }
 
-        if (ruCat && (headTokens.some(t => ruCat.includes(t.slice(0, 5))) || descTokens.some(t => t.length >= 5 && ruCat.includes(t.slice(0, 5))))) {
-          rawScore += 8;
+        // Domain alignment with 1st/2nd level category name (e.g. авто/вело/инструмент)
+        const catContext = `${ruRoot} ${ruCat}`;
+        if (catContext && (headTokens.some(t => t.length >= 4 && catContext.includes(t.slice(0, 5))) || modTokens.some(t => t.length >= 4 && catContext.includes(t.slice(0, 5))) || descTokens.some(t => t.length >= 5 && catContext.includes(t.slice(0, 5))))) {
+          rawScore += 18;
         }
 
         const isSameCat = product.category_id && leaf.description_category_id === Number(product.category_id);
         const isCurrentType = Number(leaf.type_id) === Number(product.type_id);
-        let score = rawScore > 0 ? Math.min(99, 35 + rawScore) : 15;
-        if (isSameCat && !isCurrentType && headHits > 0) score = Math.min(99, score + 3);
-        if (hasCatErr && isCurrentType) score = Math.max(5, score - 35);
+        if (isSameCat && !isCurrentType && headHits > 0) rawScore += 6;
+        if (hasCatErr && isCurrentType) rawScore -= 60;
+
+        const score = rawScore > 0 ? Math.min(99, Math.round(30 + rawScore * 0.55)) : 12;
 
         scored.push({
           ...leaf,
+          _rawScore: rawScore,
           score,
           matchedKeywords: Array.from(new Set(matchedKeywords)).slice(0, 4),
           sameCategory: Boolean(isSameCat)
         });
       }
 
-      scored.sort((a, b) => b.score - a.score);
+      scored.sort((a, b) => b._rawScore - a._rawScore);
       return scored.slice(0, 12);
     }
 
