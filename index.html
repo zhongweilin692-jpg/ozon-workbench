@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.37 · 2026-12-16 02:58</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.39 · 2026-12-16 20:10</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -940,16 +940,21 @@
       const curStore = state.stores.find(s => s.id === state.activeStoreId);
       const curClientId = String(curStore?.clientId || "").trim();
       const mentionedIds = new Set();
+      let hasAnotherAccountErr = false;
       for (const e of (p.errors || [])) {
+        const code = String(e.code || "").toUpperCase();
         const msg = String(e.message || "");
+        if (code.includes("ANOTHER_ACCOUNT") || /кабинет|another_account|跨店|其他店铺/i.test(msg)) {
+          hasAnotherAccountErr = true;
+        }
         const matches = msg.matchAll(/-\s*(\d{5,10})/g);
         for (const m of matches) mentionedIds.add(m[1]);
       }
       const otherIds = Array.from(mentionedIds).filter(id => id !== curClientId);
       return {
         curClientId,
-        isCrossStore: otherIds.length > 0,
-        isSameStore: mentionedIds.has(curClientId),
+        isCrossStore: otherIds.length > 0 || hasAnotherAccountErr,
+        isSameStore: mentionedIds.has(curClientId) && otherIds.length === 0,
         otherIds
       };
     }
@@ -960,7 +965,6 @@
       const myModel = getAttrText(p, /название модели|型号名称/i, 9048);
       const myUnitQty = getAttrText(p, /统一计量单位|единиц[а-я]*\s*измерен|единиц\s*в\s*одном\s*товаре/i);
 
-      // Check if same 型号名称 siblings have distinct 统一计量单位中的商品数量
       let useUnitQty = false;
       if (myUnitQty && /^\d+(\.\d+)?$/.test(myUnitQty)) {
         const siblings = state.products.filter(other => other.offer_id !== p.offer_id && myModel && getAttrText(other, /название модели|型号名称/i, 9048) === myModel);
@@ -969,24 +973,26 @@
       }
 
       const rawTailNum = computeTailDiffNumber(p.offer_id);
-      const storeSuffix = dupScope.curClientId ? dupScope.curClientId.slice(-2) : "01";
-      const storeOffset = Number(storeSuffix) || 17;
-      // Cross-store collision avoidance: shift numeric value using store suffix when cross-store duplicate detected
+      const storeCode4 = dupScope.curClientId ? dupScope.curClientId.slice(-4) : "0101";
+      let storeHash = 17;
+      for (let i = 0; i < storeCode4.length; i++) {
+        storeHash = (storeHash * 31 + storeCode4.charCodeAt(i)) % 997;
+      }
       const diffNum = useUnitQty
         ? myUnitQty
-        : (dupScope.isCrossStore ? (100 + ((rawTailNum - 100 + storeOffset * 7) % 850)) : rawTailNum);
-      const uniqueTag = dupScope.isCrossStore ? `${diffNum}-${storeSuffix}` : `${diffNum}`;
+        : (dupScope.isCrossStore ? (100 + ((rawTailNum - 100 + storeHash) % 880)) : rawTailNum);
+      const uniqueTag = dupScope.isCrossStore ? `${storeCode4}-${diffNum}` : `${diffNum}`;
       const qtyReason = useUnitQty
         ? `同型号下「统一计量单位中的商品数量」唯一 (${myUnitQty})，优先采用该数量作为变体`
         : (dupScope.isCrossStore
-            ? `检测到跨店重复 (${dupScope.otherIds.join(",")})，叠加店铺特征码防撞 (${diffNum})`
+            ? `同IP/跨店报重 (${dupScope.otherIds.join(",") || "多店铺"})，叠加店铺4位特征码 ${storeCode4} 防撞 (${diffNum})`
             : `保留原型号名称与单件重量，按「100+货号@前尾数」填写变体数量 (${diffNum})`);
 
       const beforeAt = String(p.offer_id || "").split("@")[0];
       const schema = state.categoryAttrCache[`${p.category_id}_${p.type_id}`] || [];
       const changedParts = [];
 
-      // 1. Priority: Quantity VARIANT attribute (e.g. "数量, 件" / "Количество, шт"), NEVER "原厂包装数量" or "单件重量"!
+      // 1. Quantity VARIANT attribute (e.g. "数量, 件" / "Количество, шт"), NEVER "原厂包装数量" or "单件重量"!
       const isExcluded = name => /原厂|заводск|упаковок|重量|вес|颜色|цвет|размер|尺寸/i.test(name || "");
       const isQtyName = name => !isExcluded(name) && (/^数量([,，\s(（]|$)|количество(,?\s*шт|\s*в\s*упаковке|$)/i.test((name || "").trim()));
       const qtySchema = schema.find(a => a.is_aspect && isQtyName(a.name)) || schema.find(a => isQtyName(a.name));
@@ -996,26 +1002,55 @@
         p.attributes.push(qtyAttr);
       }
 
-      // Helper: PRESERVE images[0] (main image accuracy!) and only reorder secondary images + differentiate description
-      function applyImageAndDescDiff() {
+      // 2. Preserve images[0] (main image accuracy), rotate secondary images + differentiate title, desc, packaging tolerance, and clear colliding barcode
+      function applyCrossStoreFingerprintBreak() {
         if (Array.isArray(p.images) && p.images.length > 2) {
           const origImgs = [...p.images];
           const mainImg = origImgs[0];
           const secImgs = origImgs.slice(1);
-          const shift = (rawTailNum % secImgs.length) || 1;
+          const shift = ((rawTailNum + storeHash) % secImgs.length) || 1;
           const rotatedSec = [];
           for (let idx = 0; idx < secImgs.length; idx++) {
             rotatedSec.push(secImgs[(idx + shift) % secImgs.length]);
           }
-          // Keep main image fixed at [0] so product photo stays 100% accurate; vary secondary gallery order
           p.images = [mainImg, ...rotatedSec];
-          addAuditLog(p.offer_id, actor, "报重附图重排(保主图)", "images[1..N]", `附图数:${secImgs.length}`, `首图不变,附图偏移${shift}位`, "保留原主图确保图文一致，仅重排附图顺位降低图库查重");
+          addAuditLog(p.offer_id, actor, "报重附图重排(保主图)", "images[1..N]", `附图数:${secImgs.length}`, `首图不变,附图偏移${shift}位`, "保留原主图确保图文一致，按店铺哈希重排附图顺位降低图库查重");
           changedParts.push("保主图重排附图");
         }
-        const diffTag = `Вариант исполнения: серия ${uniqueTag}.`;
+
+        if (dupScope.isCrossStore) {
+          const oldName = String(p.name || "").trim();
+          const cleanName = oldName.replace(/,\s*мод\.\s*[\w-]+$/i, "").trim();
+          const newName = cleanName ? `${cleanName}, мод. ${uniqueTag}` : oldName;
+          if (newName && newName !== oldName) {
+            p.name = newName;
+            addAuditLog(p.offer_id, actor, "报重标题防撞", "name", oldName.slice(0, 45), newName.slice(-30), "同IP多店标题追加独立型号标识，打破标题完全一致查重");
+            changedParts.push("标题防撞");
+          }
+
+          if (p.dimensions) {
+            const dLen = (storeHash % 3) + 1;
+            const dWgt = (storeHash % 4) + 2;
+            const oldDim = `${p.dimensions.length_mm}x${p.dimensions.width_mm}x${p.dimensions.height_mm}mm/${p.dimensions.weight_g}g`;
+            p.dimensions.length_mm = Number(p.dimensions.length_mm || 200) + dLen;
+            p.dimensions.weight_g = Number(p.dimensions.weight_g || 500) + dWgt;
+            const newDim = `${p.dimensions.length_mm}x${p.dimensions.width_mm}x${p.dimensions.height_mm}mm/${p.dimensions.weight_g}g`;
+            addAuditLog(p.offer_id, actor, "包装公差微调", "dimensions", oldDim, newDim, "微调包装毫米/克重公差，避免多店尺寸重量完全重合");
+            changedParts.push("公差微调");
+          }
+
+          if (Array.isArray(p.barcodes) && p.barcodes.length > 0) {
+            const oldBc = p.barcodes.join(",");
+            p.barcodes = [];
+            addAuditLog(p.offer_id, actor, "清除碰撞条码", "barcodes", oldBc, "(空)", "跨店同条码会直接触发 SPU 合并报错，已清除碰撞条码");
+            changedParts.push("清碰撞条码");
+          }
+        }
+
+        const diffTag = `Серия поставки: ${uniqueTag}.`;
         const oldDesc = p.description || "";
-        if (!oldDesc.includes(`серия ${uniqueTag}`)) {
-          const baseDesc = oldDesc.replace(/\s*Вариант исполнения: серия [\d-]+\./g, "").trim();
+        if (!oldDesc.includes(`Серия поставки: ${uniqueTag}`)) {
+          const baseDesc = oldDesc.replace(/\s*(Вариант исполнения: серия|Серия поставки:)\s*[\w-]+\./g, "").trim();
           const newDesc = baseDesc ? `${baseDesc} ${diffTag}` : `${String(p.name || p.offer_id).replace(/[\u4e00-\u9fff]+/g, "").trim()}. ${diffTag}`;
           p.description = newDesc;
           let descAttr = p.attributes.find(a => a.id === 4191 || /аннотац|описан|简介/i.test(a.name || ""));
@@ -1025,7 +1060,7 @@
           } else {
             descAttr.values = [{ value: newDesc }];
           }
-          addAuditLog(p.offer_id, actor, "报重简介差异化", "attr:4191(简介)", oldDesc.slice(0, 50) || "(空)", newDesc.slice(-50), "补充合规俄文系列差异说明，降低文本查重风险");
+          addAuditLog(p.offer_id, actor, "报重简介差异化", "attr:4191(简介)", oldDesc.slice(0, 50) || "(空)", newDesc.slice(-50), "补充独立店铺系列俄文说明，降低文本查重风险");
           changedParts.push("简介微调");
         }
       }
@@ -1044,7 +1079,7 @@
           const newM = oldM.includes(String(suffixStr)) ? oldM : (cleanBase ? `${cleanBase}-${suffixStr}` : `${beforeAt}-${suffixStr}`);
           if (newM !== oldM) {
             modelAttr.values = [{ value: newM }];
-            addAuditLog(p.offer_id, actor, "型号名称去重", `attr:${modelAttr.id}(型号名称)`, oldM || "(空)", newM, "微调型号名称防止 SPU 撞车");
+            addAuditLog(p.offer_id, actor, "型号名称去重", `attr:${modelAttr.id}(型号名称)`, oldM || "(空)", newM, "微调型号名称防止同IP多店 SPU 撞车");
             changedParts.push(`型号=${newM}`);
           }
         }
@@ -1055,17 +1090,13 @@
         qtyAttr.values = [{ value: String(diffNum) }];
         addAuditLog(p.offer_id, actor, "数量变体去重", `attr:${qtyAttr.id}(${qtyAttr.name || '数量, 件'})`, oldQ || "(空)", String(diffNum), qtyReason);
         changedParts.push(`数量,件=${diffNum}`);
-        // If cross-store duplicate OR qty already matched diffNum before (still failing), also differentiate 型号名称
-        if (dupScope.isCrossStore || oldQ === String(diffNum)) {
-          ensureModelDifferentiated(uniqueTag);
-        }
-        applyImageAndDescDiff();
-        return changedParts;
       }
 
-      // Fallback when category has no quantity variant attribute: differentiate 型号名称
-      ensureModelDifferentiated(uniqueTag);
-      applyImageAndDescDiff();
+      // Always differentiate 型号名称 when cross-store/same-IP duplicate OR no quantity variant exists
+      if (dupScope.isCrossStore || !qtyAttr) {
+        ensureModelDifferentiated(uniqueTag);
+      }
+      applyCrossStoreFingerprintBreak();
       return changedParts;
     }
 
@@ -2079,25 +2110,37 @@
         const origType = Number(p.originalSnapshot?.type_id || 0);
         return (origCat > 0 && Number(p.category_id) !== origCat) || (origType > 0 && Number(p.type_id) !== origType);
       };
+      const isCoreCardChanged = p => {
+        const origName = String(p.originalSnapshot?.name || "").trim();
+        const curName = String(p.name || "").trim();
+        const origDim = p.originalSnapshot?.dimensions;
+        const curDim = p.dimensions;
+        const dimChanged = origDim && curDim && (
+          Number(origDim.length_mm) !== Number(curDim.length_mm) ||
+          Number(origDim.weight_g) !== Number(curDim.weight_g)
+        );
+        return (origName && curName !== origName) || dimChanged;
+      };
 
-      let catItems = items.filter(isCatOrTypeChanged);
-      if (catItems.length > 0) {
+      let realCatItems = items.filter(isCatOrTypeChanged);
+      if (realCatItems.length > 0) {
         if (state.typeToCategoryMap.size < 500) {
           if (onProgress) onProgress(8, "正在同步最新官方类目树...");
           await fetchLiveCategoryTree(store);
         }
-        for (const p of catItems) {
+        for (const p of realCatItems) {
           const exactCat = state.typeToCategoryMap.get(Number(p.type_id));
           if (exactCat) p.category_id = exactCat;
         }
-        catItems = items.filter(isCatOrTypeChanged);
-        if (catItems.length > 0) {
-          await ensureCategoryAttrsLoaded(store, catItems, (done, total) => {
-            if (onProgress && total > 0) {
-              onProgress(Math.min(20, 8 + Math.round((done / total) * 12)), `预加载目标类目属性 (${done}/${total})...`);
-            }
-          });
-        }
+        realCatItems = items.filter(isCatOrTypeChanged);
+      }
+      let catItems = items.filter(p => isCatOrTypeChanged(p) || isCoreCardChanged(p));
+      if (catItems.length > 0) {
+        await ensureCategoryAttrsLoaded(store, catItems, (done, total) => {
+          if (onProgress && total > 0) {
+            onProgress(Math.min(20, 8 + Math.round((done / total) * 12)), `预加载目标类目属性 (${done}/${total})...`);
+          }
+        });
       }
       const catSet = new Set(catItems);
       const directItems = items.filter(p => !catSet.has(p));
@@ -2246,8 +2289,8 @@
         })
       ]);
 
-      if (catItems.length > 0) {
-        const succeededCats = catItems.filter(p => !failedMap.has(p.offer_id));
+      if (realCatItems.length > 0) {
+        const succeededCats = realCatItems.filter(p => !failedMap.has(p.offer_id));
         if (succeededCats.length > 0) {
           if (onProgress) onProgress(99, `校验 ${succeededCats.length} 条跨类目修改结果...`);
           await verifyCategoryChanges(store, succeededCats);
@@ -2969,21 +3012,25 @@
             chunks.push(allListItems.slice(i, i + 100).map(x => x.product_id));
           }
           let doneItems = 0;
-          for (let cIdx = 0; cIdx < chunks.length; cIdx += 6) {
-            const group = chunks.slice(cIdx, cIdx + 6);
-            const groupResults = await Promise.all(group.map(async chunkIds => {
-              const resTuple = await Promise.all([
-                ozonApiPost(store, "/v3/product/info/list", { product_id: chunkIds }),
-                ozonApiPost(store, "/v4/product/info/attributes", { filter: { product_id: chunkIds }, limit: 100 }).catch(() => ({ result: [] })),
-                ozonApiPost(store, "/v4/product/info/stocks", { filter: { product_id: chunkIds }, limit: 100 }).catch(() => ({ items: [] }))
+          let failedChunks = 0;
+          let lastChunkErr = "";
+          await runConcurrentPool(chunks, 2, async chunkIds => {
+            let infoRes, attrRes, stockRes;
+            try {
+              [infoRes, attrRes, stockRes] = await Promise.all([
+                ozonApiPost(store, "/v3/product/info/list", { product_id: chunkIds }, { timeoutMs: 25000, retries: 2 }),
+                ozonApiPost(store, "/v4/product/info/attributes", { filter: { product_id: chunkIds }, limit: 100 }, { timeoutMs: 25000, retries: 2 }).catch(() => ({ result: [] })),
+                ozonApiPost(store, "/v4/product/info/stocks", { filter: { product_id: chunkIds }, limit: 100 }, { timeoutMs: 25000, retries: 2 }).catch(() => ({ items: [] }))
               ]);
+            } catch (chunkErr) {
+              failedChunks++;
+              lastChunkErr = chunkErr?.message || "请求失败";
               doneItems += chunkIds.length;
-              state.progress.syncPct = Math.round((doneItems / allListItems.length) * 100);
-              state.progress.syncLabel = `极速并发拉取 ${doneItems} / ${allListItems.length}`;
+              state.progress.syncPct = Math.min(98, Math.round((doneItems / allListItems.length) * 100));
+              state.progress.syncLabel = `稳健并发拉取 ${Math.min(doneItems, allListItems.length)} / ${allListItems.length}`;
               renderProgress();
-              return resTuple;
-            }));
-            for (const [infoRes, attrRes, stockRes] of groupResults) {
+              return;
+            }
 
             const infoItems = infoRes?.items || infoRes?.result?.items || [];
             const attrMap = new Map((attrRes?.result || []).map(a => [a.id, a]));
@@ -3032,7 +3079,14 @@
                 }
               });
             }
-            }
+            doneItems += chunkIds.length;
+            state.progress.syncPct = Math.min(98, Math.round((doneItems / allListItems.length) * 100));
+            state.progress.syncLabel = `稳健并发拉取 ${Math.min(doneItems, allListItems.length)} / ${allListItems.length}`;
+            renderProgress();
+          });
+
+          if (failedChunks === chunks.length) {
+            throw new Error(`无法连接本地代理 (${store.gateway || "http://127.0.0.1:18080"})：${lastChunkErr}`);
           }
 
           initProducts(erroredProducts);
@@ -3049,6 +3103,10 @@
             }
           }).catch(() => {});
         } catch (err) {
+          updateSyncBadge("error", `${store.storeName} · 同步失败`);
+          state.progress.syncPct = 0;
+          state.progress.syncLabel = `同步失败：${err.message}`;
+          renderProgress();
           showToast(`同步失败：${err.message}（请确认本地代理 ozon_proxy.py 已在 18080 端口运行）`, "error");
         }
       });
@@ -3255,7 +3313,13 @@
       });
 
       // Step 1: Generate Proposals (Do NOT auto-confirm)
-      document.getElementById("btnBatchFix").addEventListener("click", () => {
+      document.getElementById("btnBatchFix").addEventListener("click", async () => {
+        const store = state.stores.find(s => s.id === state.activeStoreId);
+        const dupesNeedSchema = state.products.filter(p => p.status === "PENDING" && p.errorTargets.includes("DUPLICATE_MERGE"));
+        if (store && dupesNeedSchema.length > 0) {
+          showToast(`正在为 ${dupesNeedSchema.length} 条报重商品预加载类目变体属性...`, "info");
+          await ensureCategoryAttrsLoaded(store, dupesNeedSchema);
+        }
         let count = 0;
         for (const p of state.products) {
           if (p.status === "PENDING") {
