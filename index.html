@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.39 · 2026-12-16 20:10</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.40 · 2026-12-17 18:42</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -808,21 +808,36 @@
         }
 
         let headHits = 0;
+        let headMisses = 0;
+        let exactHeadHits = 0;
         for (const lt of leafHeadTokens) {
-          const lStem = lt.slice(0, 5);
+          const lStem = lt.length >= 5 ? lt.slice(0, 5) : lt;
+          const inDescOnly = lt.length >= 4 && (descStems.has(lStem) || modStems.has(lStem));
           if (headTokens.includes(lt)) {
-            rawScore += 44;
+            rawScore += 46;
             headHits++;
+            exactHeadHits++;
             matchedKeywords.push(`主词:${lt}`);
           } else if (lt.length >= 4 && headStems.has(lStem)) {
-            rawScore += 34;
+            // Loose stem match (e.g. пластина vs пластинки) is weaker than exact word match
+            rawScore += 24;
             headHits++;
-            matchedKeywords.push(`主词:${lt}`);
+            matchedKeywords.push(`词干:${lt}`);
           } else if (lt.length >= 4 && headSynStems.has(lStem)) {
-            rawScore += 22;
+            rawScore += 18;
             headHits++;
             matchedKeywords.push(`近义:${lt}`);
+          } else if (inDescOnly) {
+            rawScore += 10;
+            headHits++;
+          } else {
+            headMisses++;
           }
+        }
+        // Steep penalty when a multi-word leaf has unmatched descriptor words (e.g. "Освежающие" in "Освежающие пластинки")
+        if (leafHeadTokens.length >= 2 && headMisses > 0) {
+          rawScore -= headMisses * 28;
+          if (exactHeadHits === 0 && headMisses >= 1) rawScore -= 24;
         }
 
         // Critical: Verify leaf's own modifier (words after "для/с", e.g., "пульта" vs "велосипеда")!
@@ -863,10 +878,23 @@
           }
         }
 
-        // Domain alignment with 1st/2nd level category name (e.g. авто/вело/инструмент)
+        // Domain alignment with 1st/2nd level category name (e.g. рыбалка/авто/вело/инструмент)
         const catContext = `${ruRoot} ${ruCat}`;
-        if (catContext && (headTokens.some(t => t.length >= 4 && catContext.includes(t.slice(0, 5))) || modTokens.some(t => t.length >= 4 && catContext.includes(t.slice(0, 5))) || descTokens.some(t => t.length >= 5 && catContext.includes(t.slice(0, 5))))) {
-          rawScore += 18;
+        const catHeadHit = catContext && headTokens.some(t => t.length >= 4 && catContext.includes(t.slice(0, 5)));
+        const catModHit = catContext && modTokens.some(t => t.length >= 4 && catContext.includes(t.slice(0, 5)));
+        const catDescHit = catContext && descTokens.some(t => t.length >= 5 && catContext.includes(t.slice(0, 5)));
+        if (catHeadHit || catModHit) {
+          rawScore += 32;
+          matchedKeywords.push("类目域命中");
+        } else if (catDescHit) {
+          rawScore += 16;
+        }
+
+        // Cross-domain guard: block food/health/hygiene/cosmetics leaves when product is clearly hardware/fishing/auto/tools
+        const isConsumableCat = /продукт|питан|кондитер|аптек|здоров|красот|гигиен|косметик|уход за|полост|освеж/i.test(`${catContext} ${ruName}`);
+        const isHardwareProd = /рыбал|рыболов|леск|катуш|проволок|намот|крюч|снаст|спиннинг|авто|двигател|тормоз|бампер|болт|гайк|сверл|дрел|пила|шланг|велосипед|инструмент/i.test(`${titleNorm} ${descNorm}`);
+        if (isConsumableCat && isHardwareProd) {
+          rawScore -= 65;
         }
 
         const isSameCat = product.category_id && leaf.description_category_id === Number(product.category_id);
