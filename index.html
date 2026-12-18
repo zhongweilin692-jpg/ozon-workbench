@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.40 · 2026-12-17 18:42</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.42 · 2026-12-17 18:56</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -640,6 +640,15 @@
           if (state.lastSyncTime !== "未同步") {
             updateSyncBadge("synced", `已缓存 ${store ? store.storeName : ""} · ${state.products.length} 条报错`);
           }
+          const MATCHER_VER = "v2.42";
+          if (localStorage.getItem("ozon_matcher_ver") !== MATCHER_VER && state.products.length > 0) {
+            state.products.forEach(p => {
+              if (!p.manualCategoryOverride) {
+                p.matchCandidates = computeCategoryMatches(p);
+              }
+            });
+            localStorage.setItem("ozon_matcher_ver", MATCHER_VER);
+          }
         }
       } catch (e) {}
     }
@@ -796,14 +805,24 @@
         let rawScore = 0;
         const matchedKeywords = [];
 
-        if (ruName.length >= 4 && headNorm.includes(ruName)) {
-          rawScore += 75;
+        const headWordsSet = new Set(headTokens);
+        const titleAllTokens = extractRuTokens(product.name || "");
+        const titleWordsSet = new Set(titleAllTokens);
+        const descWordsSet = new Set(descTokens);
+        const ruNameTokens = extractRuTokens(leaf.type_name_ru || "");
+
+        const exactPhraseInHead = ruName.length >= 4 && (ruNameTokens.length > 0 && ruNameTokens.every(t => headWordsSet.has(t)));
+        const exactPhraseInTitle = ruName.length >= 4 && (ruNameTokens.length > 0 && ruNameTokens.every(t => titleWordsSet.has(t)));
+        const exactPhraseInDesc = ruName.length >= 4 && (ruNameTokens.length >= 2 && ruNameTokens.every(t => descWordsSet.has(t)));
+
+        if (exactPhraseInHead) {
+          rawScore += 80;
           matchedKeywords.push(`主词:${leaf.type_name_ru}`);
-        } else if (ruName.length >= 4 && titleNorm.includes(ruName)) {
-          rawScore += 50;
+        } else if (exactPhraseInTitle) {
+          rawScore += 55;
           matchedKeywords.push(leaf.type_name_ru);
-        } else if (ruName.length >= 4 && descNorm.includes(ruName)) {
-          rawScore += 28;
+        } else if (exactPhraseInDesc) {
+          rawScore += 24;
           matchedKeywords.push(leaf.type_name_ru);
         }
 
@@ -878,23 +897,42 @@
           }
         }
 
-        // Domain alignment with 1st/2nd level category name (e.g. рыбалка/авто/вело/инструмент)
+        // Strict token-level domain alignment with 1st/2nd level category name (no loose substring matches!)
         const catContext = `${ruRoot} ${ruCat}`;
-        const catHeadHit = catContext && headTokens.some(t => t.length >= 4 && catContext.includes(t.slice(0, 5)));
-        const catModHit = catContext && modTokens.some(t => t.length >= 4 && catContext.includes(t.slice(0, 5)));
-        const catDescHit = catContext && descTokens.some(t => t.length >= 5 && catContext.includes(t.slice(0, 5)));
+        const catTokenStems = new Set(extractRuTokens(catContext).filter(w => w.length >= 4).map(w => w.slice(0, 5)));
+        const catHeadHit = headTokens.some(t => t.length >= 4 && catTokenStems.has(t.slice(0, 5)));
+        const catModHit = modTokens.some(t => t.length >= 4 && catTokenStems.has(t.slice(0, 5)));
         if (catHeadHit || catModHit) {
-          rawScore += 32;
+          rawScore += 36;
           matchedKeywords.push("类目域命中");
-        } else if (catDescHit) {
-          rawScore += 16;
         }
 
-        // Cross-domain guard: block food/health/hygiene/cosmetics leaves when product is clearly hardware/fishing/auto/tools
-        const isConsumableCat = /продукт|питан|кондитер|аптек|здоров|красот|гигиен|косметик|уход за|полост|освеж/i.test(`${catContext} ${ruName}`);
-        const isHardwareProd = /рыбал|рыболов|леск|катуш|проволок|намот|крюч|снаст|спиннинг|авто|двигател|тормоз|бампер|болт|гайк|сверл|дрел|пила|шланг|велосипед|инструмент/i.test(`${titleNorm} ${descNorm}`);
-        if (isConsumableCat && isHardwareProd) {
-          rawScore -= 65;
+        // Universal 10-domain taxonomy affinity & mutual cross-domain conflict guard
+        const prodFull = `${titleNorm} ${descNorm}`;
+        const catFull = `${catContext} ${ruName}`;
+        const DOMAIN_RULES = [
+          { id: "FISHING", re: /рыбал|рыболов|леск|катушк|вертушк|спиннинг|удочк|удилищ|воблер|блесн|крючк|поплавок|снаст|охот|кемпинг|палатк|бинокл|туризм/i },
+          { id: "AUTO", re: /автомобил|автотовар|автозапчаст|автоаксессуар|двигател|тормоз|бампер|противотуман|фара|радиатор|топливн|трансмисс|кузов|дворник|видеорегистратор|парктроник|амортизатор|стартер|генератор|мотоцикл|мопед|квадроцикл|мото/i },
+          { id: "CYCLING_SPORT", re: /велосипед|вело|самокат|ролик|скейт|тренажер|гантел|штанга|йога|фитнес|мяч|ракетк|эспандер|гиря|спорт/i },
+          { id: "TOOLS_HARDWARE", re: /инструмент|строитель|ремонт|шестерн|храповик|шпиндел|подшипник|проволок|намот|болт|гайк|винт|шуруп|саморез|дюбел|анкер|сверл|дрел|шуруповерт|болгарк|ушм|перфоратор|пила|лобзик|фрез|гаечн|отвертк|плоскогубц|пассатиж|молоток|рулетк|штангенциркуль|мультиметр|паяльник|сварочн|шланг|фитинг|клапан|насос|петл|замок двер|уплотнител|прокладк|герметик|крепеж|фурнитур/i },
+          { id: "HOME_DECOR", re: /дом и сад|кухн|посуд|кастрюл|сковород|тарелк|кружк|чашк|ложка|вилк|нож кухон|термос|чайник|ванн|душ|смесител|полотенц|постельн|подушк|одеял|штор|коврик|светильник|люстр|ваза|кашпо|горшок|сад|огород|секатор|лейк|газон|гирлянд|декор|елочн|пасх|праздник|вешалк|плед|интерьер/i },
+          { id: "ELECTRONICS", re: /электроник|монитор|дисплей|телевизор|ноутбук|компьютер|процессор|видеокарт|клавиатур|мышь|наушник|колонк|микрофон|смартфон|телефон|планшет|зарядн|кабель usb|type-c|power bank|повербанк|роутер|флешк|ssd|hdd|принтер|картридж|оргтехник|бытов|блендер|миксер|тостер|кофеварк|микроволнов|холодильник|стиральн|кондиционер|пульт ду/i },
+          { id: "APPAREL", re: /одежд|обув|аксессуар|футболк|рубашк|плать|юбк|брюк|джинс|куртк|пальто|пуховик|свитер|худи|толстовк|белье|носк|колготк|шапк|шарф|кепк|бейсболк|кроссовк|ботинк|туфл|сандал|тапочк|сапог|рюкзак|сумк|кошелек|портмоне|ремень|серьг|браслет|подвеск|кулон|заколк|ободок|бижутер|ювелир/i },
+          { id: "BEAUTY_HEALTH_FOOD", re: /красот|гигиен|косметик|здоров|аптек|продукт|питан|кондитер|крем|сыворотк|шампун|бальзам|маска для лиц|гель для душ|мыло|помад|тушь|тональн|парфюм|духи|дезодорант|зубн|освежающ|маникюр|педикюр|фен|эпилятор|бритв|массажер|бандаж|ортез|тонометр|витамин|бад|конфет|шоколад|печень|специ|приправ|соус/i },
+          { id: "KIDS_STATIONERY", re: /детск|игрушк|конструктор|кукл|пазл|плюшев|погремушк|подгузник|коляск|автокресл|канцеляр|тетрад|блокнот|ручк шарик|карандаш|маркер|фломастер|пенал|скрепк|степлер/i },
+          { id: "PETS", re: /зоотовар|животн|для собак|для кошек|поводок|ошейник|шлейк|когтеточк|лоток для кош|лежанк|переноск для живот|аквариум|корм для/i }
+        ];
+        const prodDomains = DOMAIN_RULES.filter(d => d.re.test(titleNorm) || d.re.test(prodFull)).map(d => d.id);
+        const catDomains = DOMAIN_RULES.filter(d => d.re.test(catFull)).map(d => d.id);
+        if (prodDomains.length > 0 && catDomains.length > 0) {
+          const overlap = prodDomains.some(d => catDomains.includes(d));
+          if (overlap) {
+            rawScore += 44;
+            matchedKeywords.push("领域精准匹配");
+          } else {
+            // Hard penalty when product and candidate category belong to mutually exclusive domains
+            rawScore -= 75;
+          }
         }
 
         const isSameCat = product.category_id && leaf.description_category_id === Number(product.category_id);
