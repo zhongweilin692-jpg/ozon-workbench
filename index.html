@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.43 · 2026-12-17 19:06</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.44 · 2026-12-17 19:45</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -640,7 +640,7 @@
           if (state.lastSyncTime !== "未同步") {
             updateSyncBadge("synced", `已缓存 ${store ? store.storeName : ""} · ${state.products.length} 条报错`);
           }
-          const MATCHER_VER = "v2.43";
+          const MATCHER_VER = "v2.44";
           if (localStorage.getItem("ozon_matcher_ver") !== MATCHER_VER && state.products.length > 0) {
             state.products.forEach(p => {
               if (!p.manualCategoryOverride) {
@@ -750,16 +750,19 @@
       return Array.from(out);
     }
 
-    // Extract exact physical item from "Содержимое упаковки:" (Package Contents) in description
+    // Extract exact physical item from "Содержимое упаковки:" (same-line, multi-line, or HTML <br>)
     function extractPackageContents(desc) {
-      const raw = String(desc || "");
-      const m = raw.match(/(?:содержимое\s+упаковки|комплектация|в\s+комплекте|в\s+упаковке)\s*[:：]\s*([^\n\r]+)/i);
+      const normalized = String(desc || "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/p>|<\/li>|<\/div>/gi, "\n")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\r\n?/g, "\n");
+      const m = normalized.match(/(?:содержимое\s+упаковки|комплектация|в\s+комплекте|в\s+упаковке)\s*[:：][ \t\n]*([^\n]+)/i);
       if (!m || !m[1]) return "";
       let item = m[1]
-        // Stop before trailing note/spec sections on same line
         .replace(/(?:примечание|характеристики|технические|особенности|размер|вес)\s*[:：].*$/i, "")
-        // Strip leading quantities like "1 *", "2 x", "1 шт.", "- "
-        .replace(/^\s*[-•*]*\s*\d+\s*(?:шт\.?|x|×|\*|пар[аы]?|компл\.?|набор[а-я]*)?\s*/i, "")
+        .replace(/^\s*[-•*·]+\s*/i, "")
+        .replace(/^\s*\d+\s*(?:шт\.?|x|×|\*|пар[аы]?|компл\.?|набор[а-я]*)?\s*[\*×x]?\s*/i, "")
         .replace(/\s+/g, " ")
         .trim();
       return item.length >= 3 ? item : "";
@@ -838,9 +841,12 @@
         if (exactPhraseInHead) {
           rawScore += pkgSplit ? 95 : 80;
           matchedKeywords.push(pkgSplit ? `包装:${leaf.type_name_ru}` : `主词:${leaf.type_name_ru}`);
-        } else if (exactPhraseInTitle) {
+        } else if (!pkgSplit && exactPhraseInTitle) {
           rawScore += 55;
           matchedKeywords.push(leaf.type_name_ru);
+        } else if (pkgSplit && exactPhraseInTitle) {
+          // Deprioritize noisy SEO title words when "Содержимое упаковки:" is explicitly present
+          rawScore += 8;
         } else if (exactPhraseInDesc) {
           rawScore += 24;
           matchedKeywords.push(leaf.type_name_ru);
