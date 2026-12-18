@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.44 · 2026-12-17 19:45</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.45 · 2026-12-17 19:58</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -640,11 +640,17 @@
           if (state.lastSyncTime !== "未同步") {
             updateSyncBadge("synced", `已缓存 ${store ? store.storeName : ""} · ${state.products.length} 条报错`);
           }
-          const MATCHER_VER = "v2.44";
+          const MATCHER_VER = "v2.45";
           if (localStorage.getItem("ozon_matcher_ver") !== MATCHER_VER && state.products.length > 0) {
             state.products.forEach(p => {
               if (!p.manualCategoryOverride) {
                 p.matchCandidates = computeCategoryMatches(p);
+                // Reset stale auto-matched category back to original if it was previously pushed by old matcher
+                if (p.originalSnapshot?.category_id && p.status !== "PUSHED") {
+                  p.category_id = p.originalSnapshot.category_id;
+                  p.type_id = p.originalSnapshot.type_id;
+                  p.type_name = p.originalSnapshot.type_name;
+                }
               }
             });
             localStorage.setItem("ozon_matcher_ver", MATCHER_VER);
@@ -734,7 +740,9 @@
       ["датчик", "сенсор", "термостат", "реле"],
       ["кнопка", "переключатель", "выключатель", "тумблер"],
       ["диск", "круг", "шайба", "фреза"],
-      ["уплотнитель", "прокладка", "кольцо", "сальник", "манжета"]
+      ["уплотнитель", "прокладка", "кольцо", "сальник", "манжета"],
+      ["храповик", "трещотка", "шестерня", "запчасть", "запчасти", "ремкомплект"],
+      ["пластина", "мотовило", "шпуля", "намотка"]
     ];
 
     function expandWithSynonyms(tokens) {
@@ -748,6 +756,10 @@
         }
       }
       return Array.from(out);
+    }
+
+    function escapeHtml(str) {
+      return String(str || "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
     }
 
     // Extract exact physical item from "Содержимое упаковки:" (same-line, multi-line, or HTML <br>)
@@ -884,6 +896,11 @@
           rawScore -= headMisses * 28;
           if (exactHeadHits === 0 && headMisses >= 1) rawScore -= 24;
         }
+        // CRITICAL: When "Содержимое упаковки:" is explicitly extracted (e.g. "Храповик"),
+        // strongly disqualify any leaf that has ZERO match to the package item (like "Вертушка / 竹蜻蜓"!)
+        if (pkgSplit && headHits === 0 && !exactPhraseInHead) {
+          rawScore -= 120;
+        }
 
         // Critical: Verify leaf's own modifier (words after "для/с", e.g., "пульта" vs "велосипеда")!
         if (leafModTokens.length > 0) {
@@ -937,7 +954,7 @@
         const prodFull = `${titleNorm} ${descNorm}`;
         const catFull = `${catContext} ${ruName}`;
         const DOMAIN_RULES = [
-          { id: "FISHING", re: /рыбал|рыболов|леск|катушк|вертушк|спиннинг|удочк|удилищ|воблер|блесн|крючк|поплавок|снаст|охот|кемпинг|палатк|бинокл|туризм/i },
+          { id: "FISHING", re: /рыбал|рыболов|леск|катушк|спиннинг|удочк|удилищ|воблер|блесн|крючк|поплавок|снаст|охот|кемпинг|палатк|бинокл|туризм/i },
           { id: "AUTO", re: /автомобил|автотовар|автозапчаст|автоаксессуар|двигател|тормоз|бампер|противотуман|фара|радиатор|топливн|трансмисс|кузов|дворник|видеорегистратор|парктроник|амортизатор|стартер|генератор|мотоцикл|мопед|квадроцикл|мото/i },
           { id: "CYCLING_SPORT", re: /велосипед|вело|самокат|ролик|скейт|тренажер|гантел|штанга|йога|фитнес|мяч|ракетк|эспандер|гиря|спорт/i },
           { id: "TOOLS_HARDWARE", re: /инструмент|строитель|ремонт|шестерн|храповик|шпиндел|подшипник|проволок|намот|болт|гайк|винт|шуруп|саморез|дюбел|анкер|сверл|дрел|шуруповерт|болгарк|ушм|перфоратор|пила|лобзик|фрез|гаечн|отвертк|плоскогубц|пассатиж|молоток|рулетк|штангенциркуль|мультиметр|паяльник|сварочн|шланг|фитинг|клапан|насос|петл|замок двер|уплотнител|прокладк|герметик|крепеж|фурнитур/i },
@@ -1549,7 +1566,7 @@
                 <span class="text-xs font-semibold text-slate-800">类目与类型 (category: ${p.category_id} / type: ${p.type_id}) ${p.manualCategoryOverride ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px]">已单卡跨类目指定</span>' : ''}</span>
                 <button id="btnLoadCategoryAttrs" class="text-[11px] font-semibold text-blue-600 hover:underline">拉取类目属性要求</button>
               </div>
-              <div class="text-[11px] text-slate-600">当前类型：<span class="font-medium text-slate-900">${p.type_name}</span></div>
+              <div class="text-[11px] text-slate-600">当前类型：<span class="font-medium text-slate-900">${p.type_name}</span>${(() => { const pkg = extractPackageContents(p.description || ""); return pkg ? ` <span class="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">包装识别: ${escapeHtml(pkg.slice(0, 40))}</span>` : ""; })()}</div>
               <select id="manualCategorySelect" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
                 <option value="">-- 俄语智能匹配推荐类型（支持跨类目） --</option>
                 ${p.matchCandidates.map(c => `
