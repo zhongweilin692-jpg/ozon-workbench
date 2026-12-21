@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.47 · 2026-12-21 02:50</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.48 · 2026-12-21 03:02</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -640,7 +640,7 @@
           if (state.lastSyncTime !== "未同步") {
             updateSyncBadge("synced", `已缓存 ${store ? store.storeName : ""} · ${state.products.length} 条报错`);
           }
-          const MATCHER_VER = "v2.47";
+          const MATCHER_VER = "v2.48";
           if (localStorage.getItem("ozon_matcher_ver") !== MATCHER_VER && state.products.length > 0) {
             state.products.forEach(p => {
               if (!p.manualCategoryOverride) {
@@ -789,6 +789,30 @@
       return item.length >= 3 ? item : "";
     }
 
+    // Extract "Название продукта:" / "Название товара:" if present in description
+    function extractProductNameFromDesc(desc) {
+      const normalized = String(desc || "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/p>|<\/li>|<\/div>/gi, "\n")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\r\n?/g, "\n");
+      const m = normalized.match(/(?:название\s+(?:продукта|товара)|тип\s+товара|наименование)\s*[:：][ \t\n]*([^\n]+)/i);
+      if (!m || !m[1]) return "";
+      const val = m[1].replace(/^\s*для\s+(?:аксессуаров\s+для\s+)?/i, "").replace(/\s+/g, " ").trim();
+      return val.length >= 3 ? val : "";
+    }
+
+    // Clean product description by stripping template boilerplate so real product clues remain
+    function cleanDescriptionForMatch(desc) {
+      return String(desc || "")
+        .replace(/<br\s*\/?>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/(?:содержимое\s+упаковки|комплектация|примечание|особенности|технические\s+характеристики|характеристики|название\s+(?:продукта|товара)|тип\s+товара|цвет\s+продукта|размер\s+продукта|вес\s+продукта|ручное\s+измерение|возможны\s+отклонения|из-за\s+разницы)\s*[:：]?/gi, " ")
+        .replace(/\b(?:в\s+пакете|в\s+упаковке|пакет\s+включает|продукт[ауом]?|продукты|продуктов|товар[ауом]?|товары|издели[еяюй]|упаковк[аиеуой]|размер[аы]?|материал[аы]?|цвет[а]?|вес[а]?)\b/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
     const AUTO_PRODUCT_RE = /автомобил|автотовар|автозапчаст|автоаксесс|автопылесос|авточехол|автокомпрессор|для авто|в салон|в багажник|двигател|тормоз|колодк|суппорт|диск тормоз|бампер|противотуман|птф|фара|фонар|поворотник|радиатор|топливн|бензонасос|тнвд|форсунк|дроссел|коллектор|глушител|лямбда|трансмисс|сцеплен|шрус|пыльник|сайлентблок|шаров|рулев|рычаг|ступиц|стойк|пружин|амортизатор|стартер|генератор|свеча зажиг|катушк зажиг|ремень грм|помпа|термостат|патрубок|кузов|крыло|капот|решетк радиатор|молдинг|брызговик|подкрылок|стеклоподъемник|зеркало боков|дворник|стеклоочистител|омывател|видеорегистратор|парктроник|камера задн|домкрат|трос буксиров|замок двер|актуатор двер|уплотнител двер|ручк двер|мотоцикл|мопед|квадроцикл|\b(toyota|lexus|hyundai|kia|ford|nissan|volkswagen|vw|bmw|mercedes|audi|honda|mazda|mitsubishi|subaru|chevrolet|renault|peugeot|skoda|lada|volvo|land\s*rover|jeep|opel|suzuki|infiniti|acura|porsche|chery|geely|haval|changan|daewoo|citroen|fiat|ssangyong|isuzu|lennox)\b|ваз|газ|уаз|камаз|汽车|汽配|汽车配件|汽车用品|车用|车载|车门|大灯|雾灯|保险杠|雨刮|传感器|刹车|发动机/i;
 
     function isAutoProduct(product) {
@@ -798,7 +822,6 @@
 
     function findAutoFallbackLeaf() {
       const { leaves } = ensureCategoryIndex();
-      // Priority 1: Exact general auto-parts / auto-accessories leaf from live OZON tree
       const priorityPatterns = [
         /^(автоаксессуары|автозапчасти|прочие автоаксессуары|аксессуары для авто|запчасти для авто|汽车配件|其他汽车配件|汽车用品配件|汽车零部件)$/i,
         /автоаксессуары|аксессуары для автомобил|автозапчасти|запчасти для автомобил|汽车配件/i,
@@ -808,47 +831,57 @@
         const hit = leaves.find(l => pat.test(String(l.type_name_ru || "").trim()) || pat.test(String(l.type_name_zh || "").trim()));
         if (hit) return hit;
       }
-      // Fallback: any leaf under an Auto root/subcategory in the live tree
       const anyAuto = leaves.find(l => /автотовар|автозапчаст|автоаксесс|汽车/i.test(`${l.root_name || ""} ${l.category_name_ru || ""} ${l.category_name_zh || ""}`));
       if (anyAuto) return anyAuto;
       return null;
     }
 
+    const GENERIC_DESC_GUARD_WORDS = new Set(["пакет", "пакеты", "продукт", "продукты", "продуктов", "товар", "товары", "упаковка", "изделие", "набор", "комплект", "аксессуар", "аксессуары", "предмет", "вещь"]);
+
     function computeCategoryMatches(product) {
-      const pkgText = extractPackageContents(product.description || "");
       const titleText = String(product.name || "");
-      // Primary source: "Содержимое упаковки:" Russian text; Fallback: Russian product title ONLY (no noisy description boilerplate!)
-      const primaryText = pkgText || titleText;
-      const isFromPkg = Boolean(pkgText);
+      const descRaw = String(product.description || "");
+      const pkgText = extractPackageContents(descRaw);
+      const descName = extractProductNameFromDesc(descRaw);
+      const cleanDesc = cleanDescriptionForMatch(descRaw);
 
-      const primarySplit = splitRuHeadAndModifier(primaryText);
-      const primaryNorm = normalizeRuText(primaryText).trim();
-      const headNorm = normalizeRuText(primarySplit.head).trim();
-      const titleNorm = normalizeRuText(titleText).trim();
-
-      const primaryTokens = extractRuTokens(primaryText);
-      const headTokens = extractRuTokens(primarySplit.head || primaryText);
-      const modTokens = extractRuTokens(primarySplit.modifier || "");
-      const titleTokens = extractRuTokens(titleText);
-
-      const primaryExpanded = expandWithSynonyms(primaryTokens);
-      const headExpanded = expandWithSynonyms(headTokens);
-
+      const titleSplit = splitRuHeadAndModifier(titleText);
+      const pkgSplit = pkgText ? splitRuHeadAndModifier(pkgText) : null;
       const stemOf = w => (w.length >= 5 ? w.slice(0, 5) : w);
-      const primarySet = new Set(primaryTokens);
-      const headSet = new Set(headTokens);
+
+      const titleHeadTokens = extractRuTokens(titleSplit.head || titleText);
+      const titleTokens = extractRuTokens(titleText);
+      const pkgTokens = extractRuTokens(pkgText);
+      const descNameTokens = extractRuTokens(descName);
+      const cleanDescTokens = extractRuTokens(cleanDesc);
+
+      // Build distinct signal sets (Title + Package + DescName + CleanDesc)
+      const titleHeadSet = new Set(titleHeadTokens);
       const titleSet = new Set(titleTokens);
-      const primaryStems = new Set(primaryTokens.filter(w => w.length >= 4).map(stemOf));
-      const headStems = new Set(headTokens.filter(w => w.length >= 4).map(stemOf));
-      const synStems = new Set(primaryExpanded.filter(w => w.length >= 4).map(stemOf));
-      const headSynStems = new Set(headExpanded.filter(w => w.length >= 4).map(stemOf));
+      const pkgSet = new Set(pkgTokens);
+      const descNameSet = new Set(descNameTokens);
+      const cleanDescSet = new Set(cleanDescTokens);
+
+      const titleHeadStems = new Set(titleHeadTokens.filter(w => w.length >= 4).map(stemOf));
       const titleStems = new Set(titleTokens.filter(w => w.length >= 4).map(stemOf));
+      const pkgStems = new Set(pkgTokens.filter(w => w.length >= 4).map(stemOf));
+      const descNameStems = new Set(descNameTokens.filter(w => w.length >= 4).map(stemOf));
+      const cleanDescStems = new Set(cleanDescTokens.filter(w => w.length >= 4).map(stemOf));
+
+      const primaryAnchorTokens = Array.from(new Set([...titleHeadTokens, ...pkgTokens, ...descNameTokens]));
+      const primaryExpanded = expandWithSynonyms(Array.from(new Set([...titleTokens, ...pkgTokens, ...descNameTokens])));
+      const titleHeadSynStems = new Set(expandWithSynonyms(titleHeadTokens).filter(w => w.length >= 4).map(stemOf));
+      const pkgSynStems = new Set(expandWithSynonyms(pkgTokens).filter(w => w.length >= 4).map(stemOf));
+
+      const titleNorm = normalizeRuText(titleText).trim();
+      const pkgNorm = normalizeRuText(pkgText).trim();
+      const cleanDescNorm = normalizeRuText(cleanDesc).trim();
 
       const { leaves, stemMap, catMap } = ensureCategoryIndex();
       const hasCatErr = Array.isArray(product.errorTargets) && product.errorTargets.includes("CATEGORY_TYPE");
       const prodIsAuto = isAutoProduct(product);
 
-      // Build candidate pool strictly from the primary Russian text (package contents or title) via inverted stem index
+      // Candidate pool from Title + Package + DescName + Synonyms (NOT raw boilerplate!)
       const candidateIdxs = new Set();
       for (const w of primaryExpanded) {
         const list = stemMap.get(w.length >= 4 ? w.slice(0, 5) : w);
@@ -856,18 +889,17 @@
           for (let i = 0; i < list.length; i++) candidateIdxs.add(list[i]);
         }
       }
-      // If package text was too generic/short and returned 0 leaves, widen to title tokens
-      if (isFromPkg && candidateIdxs.size === 0) {
-        for (const w of expandWithSynonyms(titleTokens)) {
+      const sameCatIdxs = catMap.get(Number(product.category_id || 0));
+      if (sameCatIdxs && candidateIdxs.size < 40) {
+        for (let i = 0; i < sameCatIdxs.length; i++) candidateIdxs.add(sameCatIdxs[i]);
+      }
+      if (candidateIdxs.size === 0) {
+        for (const w of cleanDescTokens.slice(0, 20)) {
           const list = stemMap.get(w.length >= 4 ? w.slice(0, 5) : w);
           if (list) {
             for (let i = 0; i < list.length; i++) candidateIdxs.add(list[i]);
           }
         }
-      }
-      const sameCatIdxs = catMap.get(Number(product.category_id || 0));
-      if (sameCatIdxs && candidateIdxs.size < 40) {
-        for (let i = 0; i < sameCatIdxs.length; i++) candidateIdxs.add(sameCatIdxs[i]);
       }
       if (candidateIdxs.size === 0) {
         for (let i = 0; i < Math.min(30, leaves.length); i++) candidateIdxs.add(i);
@@ -885,63 +917,100 @@
 
         let rawScore = 0;
         const matchedKeywords = [];
+        let hitTitle = false;
+        let hitPkg = false;
+        let hitDesc = false;
 
-        // 1. Exact & substring similarity directly between Russian package/title text and Russian category leaf name
-        if (ruName && primaryNorm === ruName) {
-          rawScore += 140;
-          matchedKeywords.push(isFromPkg ? `包装全匹配:${leaf.type_name_ru}` : `标题全匹配:${leaf.type_name_ru}`);
-        } else if (ruName.length >= 4 && primaryNorm.includes(ruName)) {
-          rawScore += 105;
-          matchedKeywords.push(isFromPkg ? `包装命中:${leaf.type_name_ru}` : `标题命中:${leaf.type_name_ru}`);
-        } else if (primaryNorm.length >= 4 && ruName.includes(primaryNorm)) {
-          rawScore += 90;
-          matchedKeywords.push(isFromPkg ? `包装近似:${leaf.type_name_ru}` : `标题近似:${leaf.type_name_ru}`);
+        // 1. Exact/phrase matches across Package Contents + Title
+        if (pkgNorm && (ruName === pkgNorm || (ruName.length >= 4 && pkgNorm.includes(ruName)))) {
+          rawScore += (ruName === pkgNorm ? 95 : 70);
+          hitPkg = true;
+          matchedKeywords.push(`包装:${leaf.type_name_ru}`);
+        }
+        if (ruName.length >= 4 && titleNorm.includes(ruName)) {
+          rawScore += 75;
+          hitTitle = true;
+          matchedKeywords.push(`标题:${leaf.type_name_ru}`);
         }
 
-        // 2. Token-by-token overlap against leaf head noun(s) using ONLY primary text (never noisy description boilerplate!)
+        // 2. Per-head-token combined scoring across Title Head, Full Title, Package Contents, DescName, and Clean Description
         let headHits = 0;
         let headMisses = 0;
-        let exactHits = 0;
         for (const lt of leafHeadTokens) {
           const lStem = stemOf(lt);
-          if (primarySet.has(lt)) {
-            rawScore += headSet.has(lt) ? 52 : 38;
+          const isGenericNoise = GENERIC_DESC_GUARD_WORDS.has(lt);
+
+          const inTitleHead = titleHeadSet.has(lt) || (lt.length >= 4 && titleHeadStems.has(lStem));
+          const inTitle = titleSet.has(lt) || (lt.length >= 4 && titleStems.has(lStem));
+          const inPkg = pkgSet.has(lt) || (lt.length >= 4 && pkgStems.has(lStem));
+          const inDescName = descNameSet.has(lt) || (lt.length >= 4 && descNameStems.has(lStem));
+          const inCleanDesc = !isGenericNoise && (cleanDescSet.has(lt) || (lt.length >= 4 && cleanDescStems.has(lStem)));
+          const inSyn = !isGenericNoise && (titleHeadSynStems.has(lStem) || pkgSynStems.has(lStem));
+
+          // Generic packaging words ("пакет", "продукт", etc.) only count if they are in the actual title head or package item!
+          if (isGenericNoise && !inTitleHead && !inPkg) {
+            headMisses++;
+            continue;
+          }
+
+          if (inTitleHead || inPkg) {
+            const exact = titleHeadSet.has(lt) || pkgSet.has(lt);
+            rawScore += exact ? 46 : 30;
+            if (inTitleHead) hitTitle = true;
+            if (inPkg) hitPkg = true;
             headHits++;
-            exactHits++;
-            matchedKeywords.push(isFromPkg ? `包装:${lt}` : `主词:${lt}`);
-          } else if (lt.length >= 4 && primaryStems.has(lStem)) {
-            rawScore += headStems.has(lStem) ? 34 : 24;
+            matchedKeywords.push(inPkg ? `包装:${lt}` : `标题:${lt}`);
+          } else if (inTitle || inDescName) {
+            const exact = titleSet.has(lt) || descNameSet.has(lt);
+            rawScore += exact ? 32 : 20;
+            if (inTitle) hitTitle = true;
+            if (inDescName) hitDesc = true;
             headHits++;
-            matchedKeywords.push(`词干:${lt}`);
-          } else if (lt.length >= 4 && (headSynStems.has(lStem) || synStems.has(lStem))) {
-            rawScore += 22;
+            matchedKeywords.push(inTitle ? `标题:${lt}` : `品名:${lt}`);
+          } else if (inSyn) {
+            rawScore += 18;
             headHits++;
             matchedKeywords.push(`近义:${lt}`);
+          } else if (inCleanDesc) {
+            rawScore += 12;
+            hitDesc = true;
+            headHits++;
+            matchedKeywords.push(`描述:${lt}`);
           } else {
             headMisses++;
           }
         }
 
-        // Penalize extra unmatched descriptor words in multi-word leaf names (e.g. "Освежающие" in "Освежающие пластинки")
+        // Multi-word leaf penalty when extra descriptor words are missing from Title + CleanDesc
         if (leafHeadTokens.length >= 2 && headMisses > 0) {
-          rawScore -= headMisses * 26;
-          if (exactHits === 0) rawScore -= 20;
+          rawScore -= headMisses * 24;
         }
-        // Strictly disqualify leaves that have ZERO overlap with the primary Russian item
-        if (headHits === 0 && rawScore < 90) {
+        // Strictly reject leaves with zero head-noun evidence from Title/Package/CleanDesc
+        if (headHits === 0 && rawScore < 70) {
           rawScore -= 120;
         }
 
-        // 3. Leaf modifier ("для <X>") check strictly against primaryText + title (NEVER boilerplate description!)
+        // Cross-signal consensus bonus: matching BOTH Title and (Package or Clean Description) is far stronger!
+        if (hitTitle && (hitPkg || hitDesc)) {
+          rawScore += 28;
+          matchedKeywords.push("标题+描述一致");
+        }
+
+        // 3. Leaf modifier ("для <X>") check against Title + Package + CleanDesc (generic boilerplate words stripped!)
         if (leafModTokens.length > 0) {
           let modHit = 0;
           let modMiss = 0;
           for (const lm of leafModTokens) {
             const lmStem = stemOf(lm);
-            const ok = primarySet.has(lm) || primaryStems.has(lmStem) || titleSet.has(lm) || titleStems.has(lmStem);
+            const isGenericMod = GENERIC_DESC_GUARD_WORDS.has(lm);
+            const ok = !isGenericMod && (
+              titleSet.has(lm) || titleStems.has(lmStem) ||
+              pkgSet.has(lm) || pkgStems.has(lmStem) ||
+              cleanDescSet.has(lm) || cleanDescStems.has(lmStem)
+            );
             if (ok) {
               modHit++;
-              rawScore += 28;
+              rawScore += 26;
               matchedKeywords.push(`用途:${lm}`);
             } else {
               modMiss++;
@@ -952,28 +1021,22 @@
           }
         }
 
-        // 4. Dice similarity bonus between primaryTokens and leafTokens (favors closest concise Russian match)
-        if (primaryTokens.length > 0 && leafTokens.length > 0) {
+        // 4. Dice similarity against combined (Title + Package + DescName) tokens
+        if (primaryAnchorTokens.length > 0 && leafTokens.length > 0) {
           let overlap = 0;
           for (const lt of leafTokens) {
-            if (primarySet.has(lt) || (lt.length >= 4 && primaryStems.has(stemOf(lt)))) overlap++;
-          }
-          if (overlap > 0) {
-            const dice = (2 * overlap) / (primaryTokens.length + leafTokens.length);
-            rawScore += Math.round(dice * 40);
-          }
-        }
-
-        // 5. Small tie-breaker from product title tokens ONLY when head already matched (e.g. "настольные" vs "настенные")
-        if (isFromPkg && headHits > 0) {
-          for (const lt of leafTokens) {
-            if (titleSet.has(lt) || (lt.length >= 4 && titleStems.has(stemOf(lt)))) {
-              rawScore += 10;
+            if (GENERIC_DESC_GUARD_WORDS.has(lt) && !titleHeadSet.has(lt) && !pkgSet.has(lt)) continue;
+            if (titleSet.has(lt) || pkgSet.has(lt) || descNameSet.has(lt) || (lt.length >= 4 && (titleStems.has(stemOf(lt)) || pkgStems.has(stemOf(lt))))) {
+              overlap++;
             }
           }
+          if (overlap > 0) {
+            const dice = (2 * overlap) / (Math.min(primaryAnchorTokens.length, 6) + leafTokens.length);
+            rawScore += Math.round(dice * 36);
+          }
         }
 
-        // 6. Auto-parts domain boost / guard (keeps v2.46 auto-parts precision intact)
+        // 5. Auto-parts domain boost / guard (keeps v2.46 auto-parts precision intact)
         const catFull = `${ruRoot} ${ruCat} ${ruName}`;
         if (prodIsAuto) {
           const isAutoCat = /авто|мото|запчаст|аксесс|машин/i.test(catFull);
@@ -990,7 +1053,7 @@
         if (isSameCat && !isCurrentType && headHits > 0) rawScore += 6;
         if (hasCatErr && isCurrentType) rawScore -= 60;
 
-        const score = rawScore > 0 ? Math.min(99, Math.round(28 + rawScore * 0.5)) : 10;
+        const score = rawScore > 0 ? Math.min(99, Math.round(28 + rawScore * 0.48)) : 10;
 
         scored.push({
           ...leaf,
