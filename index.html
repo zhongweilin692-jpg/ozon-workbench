@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.45 · 2026-12-17 19:58</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.46 · 2026-12-21 02:05</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -640,7 +640,7 @@
           if (state.lastSyncTime !== "未同步") {
             updateSyncBadge("synced", `已缓存 ${store ? store.storeName : ""} · ${state.products.length} 条报错`);
           }
-          const MATCHER_VER = "v2.45";
+          const MATCHER_VER = "v2.46";
           if (localStorage.getItem("ozon_matcher_ver") !== MATCHER_VER && state.products.length > 0) {
             state.products.forEach(p => {
               if (!p.manualCategoryOverride) {
@@ -742,7 +742,16 @@
       ["диск", "круг", "шайба", "фреза"],
       ["уплотнитель", "прокладка", "кольцо", "сальник", "манжета"],
       ["храповик", "трещотка", "шестерня", "запчасть", "запчасти", "ремкомплект"],
-      ["пластина", "мотовило", "шпуля", "намотка"]
+      ["пластина", "мотовило", "шпуля", "намотка"],
+      ["накладка", "молдинг", "облицовка", "окантовка", "решетка"],
+      ["дворник", "стеклоочиститель", "щетка"],
+      ["брызговик", "подкрылок", "локер"],
+      ["фара", "фонарь", "противотуманка", "птф", "поворотник", "габарит"],
+      ["замок", "актуатор", "привод", "личинка"],
+      ["амортизатор", "стойка", "пружина", "опора"],
+      ["колодка", "колодки", "тормозная"],
+      ["насос", "бензонасос", "помпа"],
+      ["тент", "авточехол", "чехол"]
     ];
 
     function expandWithSynonyms(tokens) {
@@ -778,6 +787,31 @@
         .replace(/\s+/g, " ")
         .trim();
       return item.length >= 3 ? item : "";
+    }
+
+    const AUTO_PRODUCT_RE = /автомобил|автотовар|автозапчаст|автоаксесс|автопылесос|авточехол|автокомпрессор|для авто|в салон|в багажник|двигател|тормоз|колодк|суппорт|диск тормоз|бампер|противотуман|птф|фара|фонар|поворотник|радиатор|топливн|бензонасос|тнвд|форсунк|дроссел|коллектор|глушител|лямбда|трансмисс|сцеплен|шрус|пыльник|сайлентблок|шаров|рулев|рычаг|ступиц|стойк|пружин|амортизатор|стартер|генератор|свеча зажиг|катушк зажиг|ремень грм|помпа|термостат|патрубок|кузов|крыло|капот|решетк радиатор|молдинг|брызговик|подкрылок|стеклоподъемник|зеркало боков|дворник|стеклоочистител|омывател|видеорегистратор|парктроник|камера задн|домкрат|трос буксиров|замок двер|актуатор двер|уплотнител двер|ручк двер|мотоцикл|мопед|квадроцикл|\b(toyota|lexus|hyundai|kia|ford|nissan|volkswagen|vw|bmw|mercedes|audi|honda|mazda|mitsubishi|subaru|chevrolet|renault|peugeot|skoda|lada|volvo|land\s*rover|jeep|opel|suzuki|infiniti|acura|porsche|chery|geely|haval|changan|daewoo|citroen|fiat|ssangyong|isuzu|lennox)\b|ваз|газ|уаз|камаз|汽车|汽配|汽车配件|汽车用品|车用|车载|车门|大灯|雾灯|保险杠|雨刮|传感器|刹车|发动机/i;
+
+    function isAutoProduct(product) {
+      const text = `${product?.name || ""} ${product?.description || ""} ${product?.type_name || ""}`.toLowerCase();
+      return AUTO_PRODUCT_RE.test(text);
+    }
+
+    function findAutoFallbackLeaf() {
+      const { leaves } = ensureCategoryIndex();
+      // Priority 1: Exact general auto-parts / auto-accessories leaf from live OZON tree
+      const priorityPatterns = [
+        /^(автоаксессуары|автозапчасти|прочие автоаксессуары|аксессуары для авто|запчасти для авто|汽车配件|其他汽车配件|汽车用品配件|汽车零部件)$/i,
+        /автоаксессуары|аксессуары для автомобил|автозапчасти|запчасти для автомобил|汽车配件/i,
+        /автотовар|автомобил|для авто/i
+      ];
+      for (const pat of priorityPatterns) {
+        const hit = leaves.find(l => pat.test(String(l.type_name_ru || "").trim()) || pat.test(String(l.type_name_zh || "").trim()));
+        if (hit) return hit;
+      }
+      // Fallback: any leaf under an Auto root/subcategory in the live tree
+      const anyAuto = leaves.find(l => /автотовар|автозапчаст|автоаксесс|汽车/i.test(`${l.root_name || ""} ${l.category_name_ru || ""} ${l.category_name_zh || ""}`));
+      if (anyAuto) return anyAuto;
+      return null;
     }
 
     function computeCategoryMatches(product) {
@@ -955,7 +989,7 @@
         const catFull = `${catContext} ${ruName}`;
         const DOMAIN_RULES = [
           { id: "FISHING", re: /рыбал|рыболов|леск|катушк|спиннинг|удочк|удилищ|воблер|блесн|крючк|поплавок|снаст|охот|кемпинг|палатк|бинокл|туризм/i },
-          { id: "AUTO", re: /автомобил|автотовар|автозапчаст|автоаксессуар|двигател|тормоз|бампер|противотуман|фара|радиатор|топливн|трансмисс|кузов|дворник|видеорегистратор|парктроник|амортизатор|стартер|генератор|мотоцикл|мопед|квадроцикл|мото/i },
+          { id: "AUTO", re: /автомобил|автотовар|автозапчаст|автоаксесс|автопылесос|авточехол|автокомпрессор|для авто|двигател|тормоз|колодк|суппорт|бампер|противотуман|птф|фара|фонар|радиатор|топливн|бензонасос|тнвд|форсунк|дроссел|коллектор|глушител|лямбда|трансмисс|сцеплен|шрус|пыльник|сайлентблок|шаров|рулев|рычаг|ступиц|стойк|пружин|амортизатор|стартер|генератор|свеча зажиг|катушк зажиг|ремень грм|помпа|термостат|патрубок|кузов|крыло|капот|решетк радиатор|молдинг|брызговик|подкрылок|стеклоподъемник|зеркало боков|дворник|стеклоочистител|омывател|видеорегистратор|парктроник|камера задн|домкрат|трос буксиров|замок двер|актуатор двер|уплотнител двер|мотоцикл|мопед|квадроцикл|мото|汽车|汽配/i },
           { id: "CYCLING_SPORT", re: /велосипед|вело|самокат|ролик|скейт|тренажер|гантел|штанга|йога|фитнес|мяч|ракетк|эспандер|гиря|спорт/i },
           { id: "TOOLS_HARDWARE", re: /инструмент|строитель|ремонт|шестерн|храповик|шпиндел|подшипник|проволок|намот|болт|гайк|винт|шуруп|саморез|дюбел|анкер|сверл|дрел|шуруповерт|болгарк|ушм|перфоратор|пила|лобзик|фрез|гаечн|отвертк|плоскогубц|пассатиж|молоток|рулетк|штангенциркуль|мультиметр|паяльник|сварочн|шланг|фитинг|клапан|насос|петл|замок двер|уплотнител|прокладк|герметик|крепеж|фурнитур/i },
           { id: "HOME_DECOR", re: /дом и сад|кухн|посуд|кастрюл|сковород|тарелк|кружк|чашк|ложка|вилк|нож кухон|термос|чайник|ванн|душ|смесител|полотенц|постельн|подушк|одеял|штор|коврик|светильник|люстр|ваза|кашпо|горшок|сад|огород|секатор|лейк|газон|гирлянд|декор|елочн|пасх|праздник|вешалк|плед|интерьер/i },
@@ -965,17 +999,21 @@
           { id: "KIDS_STATIONERY", re: /детск|игрушк|конструктор|кукл|пазл|плюшев|погремушк|подгузник|коляск|автокресл|канцеляр|тетрад|блокнот|ручк шарик|карандаш|маркер|фломастер|пенал|скрепк|степлер/i },
           { id: "PETS", re: /зоотовар|животн|для собак|для кошек|поводок|ошейник|шлейк|когтеточк|лоток для кош|лежанк|переноск для живот|аквариум|корм для/i }
         ];
+        const prodIsAuto = isAutoProduct(product);
         const prodDomains = DOMAIN_RULES.filter(d => d.re.test(titleNorm) || d.re.test(prodFull)).map(d => d.id);
+        if (prodIsAuto && !prodDomains.includes("AUTO")) prodDomains.push("AUTO");
         const catDomains = DOMAIN_RULES.filter(d => d.re.test(catFull)).map(d => d.id);
         if (prodDomains.length > 0 && catDomains.length > 0) {
           const overlap = prodDomains.some(d => catDomains.includes(d));
           if (overlap) {
-            rawScore += 44;
-            matchedKeywords.push("领域精准匹配");
+            rawScore += (prodIsAuto && catDomains.includes("AUTO")) ? 56 : 44;
+            matchedKeywords.push(prodIsAuto && catDomains.includes("AUTO") ? "汽配精准" : "领域精准匹配");
           } else {
             // Hard penalty when product and candidate category belong to mutually exclusive domains
-            rawScore -= 75;
+            rawScore -= (prodIsAuto ? 95 : 75);
           }
+        } else if (prodIsAuto && catDomains.length > 0 && !catDomains.includes("AUTO")) {
+          rawScore -= 85;
         }
 
         const isSameCat = product.category_id && leaf.description_category_id === Number(product.category_id);
@@ -995,7 +1033,22 @@
       }
 
       scored.sort((a, b) => b._rawScore - a._rawScore);
-      return scored.slice(0, 12);
+      const top = scored.slice(0, 12);
+      // If product is an auto part, always make sure the unified "汽车配件" fallback leaf is available in the dropdown
+      if (isAutoProduct(product)) {
+        const fbLeaf = findAutoFallbackLeaf();
+        if (fbLeaf && !top.some(x => Number(x.type_id) === Number(fbLeaf.type_id))) {
+          top.push({
+            ...fbLeaf,
+            _rawScore: 40,
+            score: 52,
+            matchedKeywords: ["汽配兜底"],
+            sameCategory: Number(fbLeaf.description_category_id) === Number(product.category_id),
+            isAutoFallback: true
+          });
+        }
+      }
+      return top;
     }
 
     function initProducts(rawList) {
@@ -1241,14 +1294,32 @@
 
       const actions = [];
       // 1. Category / Type fix if flagged
-      if (p.errorTargets.includes("CATEGORY_TYPE") && p.matchCandidates.length > 0) {
-        const best = p.matchCandidates.find(c => Number(c.type_id) !== Number(p.type_id) && c.score >= 55);
-        if (best && Number(best.type_id) !== Number(p.type_id)) {
+      if (p.errorTargets.includes("CATEGORY_TYPE")) {
+        const prodIsAuto = isAutoProduct(p);
+        const candidates = Array.isArray(p.matchCandidates) ? p.matchCandidates : [];
+        const best = candidates.find(c => {
+          if (Number(c.type_id) === Number(p.type_id) || c.score < 55) return false;
+          if (prodIsAuto) {
+            return /авто|мото|запчаст|аксесс|汽车|汽配/i.test(`${c.root_name || ""} ${c.category_name_ru || ""} ${c.category_name_zh || ""} ${c.type_name_ru || ""} ${c.type_name_zh || ""}`);
+          }
+          return true;
+        });
+        if (best) {
           addAuditLog(p.offer_id, actor, "类目匹配建议", "type_id", `${p.type_name} (${p.type_id})`, `${best.type_name_zh} (${best.type_id})`, `根据标题与描述匹配官方类目（匹配度 ${best.score}%）`);
           p.category_id = best.description_category_id;
           p.type_id = best.type_id;
           p.type_name = `${best.type_name_ru} (${best.type_name_zh})`;
-          actions.push("类目类型");
+          actions.push(prodIsAuto ? "汽配精准类目" : "类目类型");
+        } else if (prodIsAuto) {
+          const fb = findAutoFallbackLeaf();
+          if (fb && Number(fb.type_id) !== Number(p.type_id)) {
+            addAuditLog(p.offer_id, actor, "汽配兜底统一归类", "type_id", `${p.type_name} (${p.type_id})`, `${fb.type_name_zh || fb.type_name_ru} (${fb.type_id})`, "无法精准识别汽配细分类型，统一改为「汽车配件」官方类目");
+            p.category_id = fb.description_category_id;
+            p.type_id = fb.type_id;
+            p.type_name = `${fb.type_name_ru} (${fb.type_name_zh})`;
+            p.autoFallbackApplied = true;
+            actions.push("汽配兜底→汽车配件");
+          }
         }
       }
 
