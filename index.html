@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.48 · 2026-12-21 03:02</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.49 · 2026-12-21 17:35</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -317,8 +317,10 @@
         </button>
       </div>
       <div class="p-3 border-b border-slate-200 bg-slate-50 flex items-center gap-2">
-        <i data-lucide="search" class="w-4 h-4 text-slate-400"></i>
-        <input id="treeSearchInput" type="text" placeholder="搜索类目名称、description_category_id 或 type_id..." class="flex-1 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        <i data-lucide="search" class="w-4 h-4 text-slate-400 shrink-0"></i>
+        <input id="treeSearchInput" type="text" placeholder="输入中文/俄文类目名、cat_id 或 type_id 搜索（按回车或点击搜索）..." class="flex-1 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        <button id="btnTreeSearchGo" type="button" class="shrink-0 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition">搜索</button>
+        <button id="btnTreeSearchClear" type="button" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-600 text-xs transition">清空</button>
       </div>
       <div id="treeContainer" class="p-4 overflow-y-auto flex-1 space-y-2 text-xs scrollbar-thin"></div>
     </div>
@@ -1897,42 +1899,92 @@
     }
 
     function renderCategoryTreeModal(query = "") {
-      const q = query.trim().toLowerCase();
-      document.getElementById("treeContainer").innerHTML = OZON_CATEGORY_TREE.map(root => `
-        <div class="border border-slate-200 rounded-xl overflow-hidden">
-          <div class="px-3.5 py-2.5 bg-slate-100 font-bold text-slate-800 flex items-center justify-between">
-            <span>📁 ${root.category_name_zh || root.category_name_ru}</span>
-            <span class="font-mono text-[11px] text-slate-500">ID: ${root.description_category_id}</span>
+      const container = document.getElementById("treeContainer");
+      const q = String(query || "").trim().toLowerCase();
+      const { leaves } = ensureCategoryIndex();
+      if (!leaves || leaves.length === 0) {
+        container.innerHTML = `<div class="py-12 text-center text-slate-400">暂未加载类目树，请先点击顶部「同步」拉取 OZON 官方类目树。</div>`;
+        return;
+      }
+
+      const MAX_SHOW = 120;
+      const matches = [];
+      if (!q) {
+        for (let i = 0; i < Math.min(MAX_SHOW, leaves.length); i++) matches.push(leaves[i]);
+      } else {
+        for (let i = 0; i < leaves.length; i++) {
+          const l = leaves[i];
+          const zh = String(l.type_name_zh || "").toLowerCase();
+          const ru = String(l.type_name_ru || "").toLowerCase();
+          const catZh = String(l.category_name_zh || "").toLowerCase();
+          const catRu = String(l.category_name_ru || "").toLowerCase();
+          const rootStr = String(l.root_name || "").toLowerCase();
+          if (
+            zh.includes(q) ||
+            ru.includes(q) ||
+            catZh.includes(q) ||
+            catRu.includes(q) ||
+            rootStr.includes(q) ||
+            String(l.type_id).includes(q) ||
+            String(l.description_category_id).includes(q)
+          ) {
+            matches.push(l);
+          }
+        }
+      }
+
+      const shown = matches.slice(0, MAX_SHOW);
+      const headerHtml = q
+        ? `<div class="px-3 py-2 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 text-[11px] flex items-center justify-between">
+             <span>搜索「<b>${escapeHtml(query.trim())}</b>」共找到 <b>${matches.length}</b> 个官方类目类型${matches.length > MAX_SHOW ? `（仅渲染前 ${MAX_SHOW} 条保证流畅）` : ""}</span>
+             <span class="text-blue-600">总库 ${leaves.length} 条</span>
+           </div>`
+        : `<div class="px-3 py-2 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-[11px] flex items-center justify-between">
+             <span>官方类目树共 <b>${leaves.length}</b> 个末级类型，默认展示前 ${shown.length} 条防卡顿，请输入关键词快速搜索</span>
+             <span class="font-mono text-slate-400">秒开模式</span>
+           </div>`;
+
+      if (shown.length === 0) {
+        container.innerHTML = headerHtml + `<div class="py-12 text-center text-slate-400">未找到匹配「${escapeHtml(query.trim())}」的类目，请尝试更短的中/俄关键词或直接输入 type_id。</div>`;
+        return;
+      }
+
+      // Group only the shown <= 120 items by root > subcategory for crisp, ultra-fast DOM rendering
+      const groups = new Map();
+      for (const l of shown) {
+        const gKey = `${l.description_category_id}`;
+        if (!groups.has(gKey)) {
+          groups.set(gKey, {
+            root: l.root_name || "官方类目",
+            catZh: l.category_name_zh || l.category_name_ru || "",
+            catId: l.description_category_id,
+            items: []
+          });
+        }
+        groups.get(gKey).items.push(l);
+      }
+
+      const bodyHtml = Array.from(groups.values()).map(g => `
+        <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
+          <div class="px-3 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[11px]">
+            <span class="font-semibold text-slate-700 truncate">📁 ${escapeHtml(g.root)} <span class="text-slate-400 font-normal mx-1">/</span> 📂 ${escapeHtml(g.catZh)}</span>
+            <span class="font-mono text-[10px] text-slate-400 shrink-0 ml-2">cat_id: ${g.catId}</span>
           </div>
-          <div class="p-3 space-y-3 bg-white">
-            ${(root.children || []).map(sub => {
-              const filteredTypes = (sub.types || []).filter(t =>
-                !q || (t.type_name_zh || "").toLowerCase().includes(q) || (t.type_name_ru || "").toLowerCase().includes(q) || String(t.type_id).includes(q)
-              );
-              if (q && filteredTypes.length === 0) return "";
-              return `
-                <div class="border border-slate-100 rounded-lg p-2.5 bg-slate-50/60">
-                  <div class="font-semibold text-slate-700 flex items-center justify-between">
-                    <span>📂 ${sub.category_name_zh || sub.category_name_ru}</span>
-                    <span class="font-mono text-[10px] text-slate-400">cat_id: ${sub.description_category_id}</span>
-                  </div>
-                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2">
-                    ${filteredTypes.map(t => `
-                      <div class="p-2 rounded bg-white border border-slate-200 flex items-center justify-between gap-2">
-                        <div class="min-w-0">
-                          <div class="font-medium text-slate-800 truncate">${t.type_name_zh || t.type_name_ru}</div>
-                          <div class="text-[10px] text-slate-400 truncate">${t.type_name_ru || ""} · type:${t.type_id}</div>
-                        </div>
-                        ${state.selectedOfferId ? `<button data-pick-cat="${sub.description_category_id}" data-pick-type="${t.type_id}" data-pick-name="${(t.type_name_zh || t.type_name_ru).replace(/"/g, '')}" class="btn-pick-tree-cat shrink-0 px-2 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 text-[10px] font-semibold">选用</button>` : ''}
-                      </div>
-                    `).join("")}
-                  </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2.5">
+            ${g.items.map(t => `
+              <div class="p-2 rounded-lg bg-slate-50/70 hover:bg-blue-50/50 border border-slate-200 flex items-center justify-between gap-2 transition">
+                <div class="min-w-0">
+                  <div class="font-medium text-slate-900 truncate">${escapeHtml(t.type_name_zh || t.type_name_ru)}</div>
+                  <div class="text-[10px] text-slate-500 truncate">${escapeHtml(t.type_name_ru || "")} · type:${t.type_id}</div>
                 </div>
-              `;
-            }).join("")}
+                ${state.selectedOfferId ? `<button data-pick-cat="${t.description_category_id}" data-pick-type="${t.type_id}" data-pick-name="${escapeHtml(t.type_name_zh || t.type_name_ru)}" class="btn-pick-tree-cat shrink-0 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold transition">选用</button>` : ""}
+              </div>
+            `).join("")}
           </div>
         </div>
       `).join("");
+
+      container.innerHTML = headerHtml + bodyHtml;
     }
 
     function renderAuditModal() {
@@ -3348,22 +3400,57 @@
         }
       });
 
-      // Sync Official Category Tree
+      // Open Official Category Tree IMMEDIATELY (only auto-fetch if not yet loaded)
       document.getElementById("btnSyncTree").addEventListener("click", async () => {
+        const inputEl = document.getElementById("treeSearchInput");
+        document.getElementById("treeModal").classList.remove("hidden");
+        renderCategoryTreeModal(inputEl.value || "");
+        setTimeout(() => inputEl.focus(), 50);
+
         const store = state.stores.find(s => s.id === state.activeStoreId);
-        if (store) {
+        if (store && state.typeToCategoryMap.size < 500) {
+          showToast("首次加载 OZON 官方类目树，请稍候...", "info");
           await fetchLiveCategoryTree(store);
-          state.products.forEach(p => { p.matchCandidates = computeCategoryMatches(p); });
+          renderCategoryTreeModal(inputEl.value || "");
           if (state.typeToCategoryMap.size > 0) {
-            showToast(`已从 OZON API 同步最新官方类目树（共 ${state.typeToCategoryMap.size} 个末级类型）`, "success");
+            showToast(`已同步最新官方类目树（共 ${state.typeToCategoryMap.size} 个末级类型）`, "success");
           }
         }
-        renderCategoryTreeModal("");
-        document.getElementById("treeModal").classList.remove("hidden");
       });
 
       document.getElementById("closeTreeModal").addEventListener("click", () => document.getElementById("treeModal").classList.add("hidden"));
-      document.getElementById("treeSearchInput").addEventListener("input", e => renderCategoryTreeModal(e.target.value));
+      let treeSearchTimer = null;
+      let treeComposing = false;
+      const treeInputEl = document.getElementById("treeSearchInput");
+      treeInputEl.addEventListener("compositionstart", () => { treeComposing = true; });
+      treeInputEl.addEventListener("compositionend", e => {
+        treeComposing = false;
+        clearTimeout(treeSearchTimer);
+        renderCategoryTreeModal(e.target.value);
+      });
+      treeInputEl.addEventListener("input", e => {
+        if (treeComposing) return;
+        clearTimeout(treeSearchTimer);
+        const val = e.target.value;
+        treeSearchTimer = setTimeout(() => renderCategoryTreeModal(val), 120);
+      });
+      treeInputEl.addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          clearTimeout(treeSearchTimer);
+          renderCategoryTreeModal(treeInputEl.value);
+        }
+      });
+      document.getElementById("btnTreeSearchGo").addEventListener("click", () => {
+        clearTimeout(treeSearchTimer);
+        renderCategoryTreeModal(treeInputEl.value);
+      });
+      document.getElementById("btnTreeSearchClear").addEventListener("click", () => {
+        clearTimeout(treeSearchTimer);
+        treeInputEl.value = "";
+        renderCategoryTreeModal("");
+        treeInputEl.focus();
+      });
       document.getElementById("treeContainer").addEventListener("click", e => {
         const btn = e.target.closest(".btn-pick-tree-cat");
         if (!btn) return;
