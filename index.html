@@ -36,7 +36,7 @@
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <h1 class="text-base sm:text-lg font-bold text-slate-900">OZON 商品刊登修正工作台</h1>
-            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.49 · 2026-12-21 17:35</span>
+            <span id="appVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">v2.50 · 2026-12-23 22:22</span>
             <span id="syncBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
               <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
               未同步在线商品
@@ -586,68 +586,196 @@
       renderAll();
     }
 
-    function saveWorkspaceToStorage() {
+    // High-capacity IndexedDB persistence (avoids 5MB localStorage QuotaExceededError silently dropping synced data!)
+    const ozonIDB = {
+      _dbPromise: null,
+      _open() {
+        if (this._dbPromise) return this._dbPromise;
+        this._dbPromise = new Promise((resolve, reject) => {
+          try {
+            if (!window.indexedDB) { resolve(null); return; }
+            const req = indexedDB.open("ozon_workbench_db", 1);
+            req.onupgradeneeded = e => {
+              const db = e.target.result;
+              if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+          } catch (err) {
+            resolve(null);
+          }
+        });
+        return this._dbPromise;
+      },
+      async get(key) {
+        const db = await this._open();
+        if (!db) return undefined;
+        return new Promise(resolve => {
+          try {
+            const tx = db.transaction("kv", "readonly");
+            const req = tx.objectStore("kv").get(key);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(undefined);
+          } catch (e) { resolve(undefined); }
+        });
+      },
+      async set(key, value) {
+        const db = await this._open();
+        if (!db) return false;
+        return new Promise(resolve => {
+          try {
+            const tx = db.transaction("kv", "readwrite");
+            tx.objectStore("kv").put(value, key);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch (e) { resolve(false); }
+        });
+      }
+    };
+
+    let _saveWsTimer = null;
+    function flushWorkspaceToStorage() {
       try {
         syncCurrentStoreIntoMap();
-        localStorage.setItem("ozon_workbench_store_workspaces", JSON.stringify(state.storeWorkspaces));
-        localStorage.setItem("ozon_workbench_logs", JSON.stringify(state.auditLogs.slice(0, 500)));
-        localStorage.setItem("ozon_workbench_attr_cache", JSON.stringify(state.categoryAttrCache));
-        if (state.typeToCategoryMap.size > 0) {
-          localStorage.setItem("ozon_workbench_type_map", JSON.stringify(Array.from(state.typeToCategoryMap.entries())));
+        // Slim copy for fast writes (keep full editable product fields & snapshots)
+        const workspacesSnap = state.storeWorkspaces;
+        const logsSnap = state.auditLogs.slice(0, 500);
+        const attrSnap = state.categoryAttrCache;
+        const typeEntries = state.typeToCategoryMap.size > 0 ? Array.from(state.typeToCategoryMap.entries()) : null;
+
+        // Primary persistent storage: IndexedDB (hundreds of MB quota, never silently wiped on refresh!)
+        ozonIDB.set("store_workspaces", workspacesSnap).catch(() => {});
+        ozonIDB.set("audit_logs", logsSnap).catch(() => {});
+        ozonIDB.set("attr_cache", attrSnap).catch(() => {});
+        if (typeEntries) ozonIDB.set("type_map", typeEntries).catch(() => {});
+        if (Array.isArray(OZON_CATEGORY_TREE) && OZON_CATEGORY_TREE.length > 2) {
+          ozonIDB.set("tree_roots", OZON_CATEGORY_TREE).catch(() => {});
         }
-      } catch (e) {
-        // Ignore quota exceeded
-      }
+        try {
+          localStorage.setItem("ozon_workbench_active_store", state.activeStoreId || "");
+        } catch (e) {}
+
+        // Also keep a tiny legacy-free localStorage footprint (clean up huge old blobs that blocked saving)
+        try {
+          localStorage.removeItem("ozon_workbench_tree_roots");
+          localStorage.removeItem("ozon_workbench_attr_cache");
+          localStorage.removeItem("ozon_workbench_type_map");
+        } catch (e) {}
+      } catch (e) {}
     }
 
-    function loadWorkspaceFromStorage() {
+    function saveWorkspaceToStorage(immediate = false) {
+      if (immediate) {
+        if (_saveWsTimer) { clearTimeout(_saveWsTimer); _saveWsTimer = null; }
+        flushWorkspaceToStorage();
+        return;
+      }
+      if (_saveWsTimer) clearTimeout(_saveWsTimer);
+      _saveWsTimer = setTimeout(() => {
+        _saveWsTimer = null;
+        flushWorkspaceToStorage();
+      }, 150);
+    }
+
+    async function loadWorkspaceFromStorage() {
       try {
         const activeId = localStorage.getItem("ozon_workbench_active_store");
         if (activeId && state.stores.some(x => x.id === activeId)) {
           state.activeStoreId = activeId;
         }
-        const wsRaw = localStorage.getItem("ozon_workbench_store_workspaces");
-        if (wsRaw) {
-          state.storeWorkspaces = JSON.parse(wsRaw) || {};
+
+        // Try IndexedDB first (large quota)
+        const [idbWs, idbLogs, idbAttr, idbTree, idbTypeMap] = await Promise.all([
+          ozonIDB.get("store_workspaces"),
+          ozonIDB.get("audit_logs"),
+          ozonIDB.get("attr_cache"),
+          ozonIDB.get("tree_roots"),
+          ozonIDB.get("type_map")
+        ]);
+
+        if (idbWs && typeof idbWs === "object" && Object.keys(idbWs).length > 0) {
+          state.storeWorkspaces = idbWs;
         } else {
-          const legacyProds = localStorage.getItem("ozon_workbench_products");
-          const legacySync = localStorage.getItem("ozon_workbench_sync_time");
-          if (legacyProds && state.activeStoreId) {
-            const parsed = JSON.parse(legacyProds) || [];
-            state.storeWorkspaces[state.activeStoreId] = {
-              products: parsed,
-              lastSyncTime: legacySync || "未同步",
-              selectedOfferId: parsed[0]?.offer_id || null
-            };
+          // One-time fallback migration from legacy localStorage
+          const wsRaw = localStorage.getItem("ozon_workbench_store_workspaces");
+          if (wsRaw) {
+            state.storeWorkspaces = JSON.parse(wsRaw) || {};
+          } else {
+            const legacyProds = localStorage.getItem("ozon_workbench_products");
+            const legacySync = localStorage.getItem("ozon_workbench_sync_time");
+            if (legacyProds && state.activeStoreId) {
+              const parsed = JSON.parse(legacyProds) || [];
+              state.storeWorkspaces[state.activeStoreId] = {
+                products: parsed,
+                lastSyncTime: legacySync || "未同步",
+                selectedOfferId: parsed[0]?.offer_id || null
+              };
+            }
+          }
+          if (Object.keys(state.storeWorkspaces).length > 0) {
+            ozonIDB.set("store_workspaces", state.storeWorkspaces).catch(() => {});
           }
         }
-        const logs = localStorage.getItem("ozon_workbench_logs");
-        if (logs) state.auditLogs = JSON.parse(logs) || [];
-        const attrCache = localStorage.getItem("ozon_workbench_attr_cache");
-        if (attrCache) state.categoryAttrCache = JSON.parse(attrCache) || {};
-        const treeRootsRaw = localStorage.getItem("ozon_workbench_tree_roots");
-        if (treeRootsRaw) {
-          const parsedRoots = JSON.parse(treeRootsRaw);
-          if (Array.isArray(parsedRoots) && parsedRoots.length > 0) { OZON_CATEGORY_TREE = parsedRoots; invalidateCategoryIndex(); }
-        }
-        const typeMapRaw = localStorage.getItem("ozon_workbench_type_map");
-        if (typeMapRaw) state.typeToCategoryMap = new Map(JSON.parse(typeMapRaw) || []);
 
+        if (Array.isArray(idbLogs) && idbLogs.length > 0) {
+          state.auditLogs = idbLogs;
+        } else {
+          const logs = localStorage.getItem("ozon_workbench_logs");
+          if (logs) state.auditLogs = JSON.parse(logs) || [];
+        }
+
+        if (idbAttr && typeof idbAttr === "object") {
+          state.categoryAttrCache = idbAttr;
+        } else {
+          const attrCache = localStorage.getItem("ozon_workbench_attr_cache");
+          if (attrCache) state.categoryAttrCache = JSON.parse(attrCache) || {};
+        }
+
+        if (Array.isArray(idbTree) && idbTree.length > 0) {
+          OZON_CATEGORY_TREE = idbTree;
+          invalidateCategoryIndex();
+        } else {
+          const treeRootsRaw = localStorage.getItem("ozon_workbench_tree_roots");
+          if (treeRootsRaw) {
+            const parsedRoots = JSON.parse(treeRootsRaw);
+            if (Array.isArray(parsedRoots) && parsedRoots.length > 0) {
+              OZON_CATEGORY_TREE = parsedRoots;
+              invalidateCategoryIndex();
+              ozonIDB.set("tree_roots", parsedRoots).catch(() => {});
+            }
+          }
+        }
+
+        if (Array.isArray(idbTypeMap) && idbTypeMap.length > 0) {
+          state.typeToCategoryMap = new Map(idbTypeMap);
+        } else {
+          const typeMapRaw = localStorage.getItem("ozon_workbench_type_map");
+          if (typeMapRaw) {
+            const entries = JSON.parse(typeMapRaw) || [];
+            state.typeToCategoryMap = new Map(entries);
+            ozonIDB.set("type_map", entries).catch(() => {});
+          }
+        }
+
+        // Restore active store workspace (or pick the first store that has cached data)
+        if (!state.activeStoreId || !state.storeWorkspaces[state.activeStoreId]) {
+          const firstWithData = state.stores.find(s => state.storeWorkspaces[s.id]?.products?.length > 0);
+          if (firstWithData && !state.activeStoreId) state.activeStoreId = firstWithData.id;
+        }
         const curWs = state.activeStoreId ? state.storeWorkspaces[state.activeStoreId] : null;
         if (curWs) {
           state.products = curWs.products || [];
           state.selectedOfferId = curWs.selectedOfferId || state.products[0]?.offer_id || null;
           state.lastSyncTime = curWs.lastSyncTime || "未同步";
           const store = state.stores.find(s => s.id === state.activeStoreId);
-          if (state.lastSyncTime !== "未同步") {
-            updateSyncBadge("synced", `已缓存 ${store ? store.storeName : ""} · ${state.products.length} 条报错`);
+          if (state.products.length > 0 || state.lastSyncTime !== "未同步") {
+            updateSyncBadge("synced", `已恢复 ${store ? store.storeName : ""} · ${state.products.length} 条数据`);
           }
           const MATCHER_VER = "v2.48";
           if (localStorage.getItem("ozon_matcher_ver") !== MATCHER_VER && state.products.length > 0) {
             state.products.forEach(p => {
               if (!p.manualCategoryOverride) {
                 p.matchCandidates = computeCategoryMatches(p);
-                // Reset stale auto-matched category back to original if it was previously pushed by old matcher
                 if (p.originalSnapshot?.category_id && p.status !== "PUSHED") {
                   p.category_id = p.originalSnapshot.category_id;
                   p.type_id = p.originalSnapshot.type_id;
@@ -2312,9 +2440,8 @@
             OZON_CATEGORY_TREE = roots;
             state.typeToCategoryMap = typeMap;
             invalidateCategoryIndex();
-            try {
-              localStorage.setItem("ozon_workbench_tree_roots", JSON.stringify(roots));
-            } catch (e) {}
+            ozonIDB.set("tree_roots", roots).catch(() => {});
+            ozonIDB.set("type_map", Array.from(typeMap.entries())).catch(() => {});
           }
         }
       } catch (e) {
@@ -2697,9 +2824,18 @@
     // =========================================================================
     // 7. Event Listeners
     // =========================================================================
-    document.addEventListener("DOMContentLoaded", () => {
+    window.addEventListener("beforeunload", () => {
+      if (_saveWsTimer) { clearTimeout(_saveWsTimer); _saveWsTimer = null; }
+      flushWorkspaceToStorage();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushWorkspaceToStorage();
+    });
+
+    document.addEventListener("DOMContentLoaded", async () => {
       loadStoresFromStorage();
-      loadWorkspaceFromStorage();
+      renderAll();
+      await loadWorkspaceFromStorage();
       renderAll();
 
       // Store API Modal
